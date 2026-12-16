@@ -1,11 +1,13 @@
 export type VideoKycStatus =
   | 'QUEUED'
+  | 'RINGING'
   | 'RETRYING'
   | 'PENDING_SCHEDULING'
   | 'SCHEDULED'
   | 'IN_CALL'
   | 'COMPLETED'
   | 'CANCELLED'
+  | 'DECLINED'
   | 'REJECTED'
   | 'MISSED';
 

@@ -76,12 +76,12 @@ const SYSTEM_PROMPT = `You are the t2drive Support Assistant — a helpful, frie
 - Document verification usually takes 24-48 hours.
 - Profile information can be updated in the "Account" section.
 
-### Subscription & Plans:
-- Drivers need an active subscription plan to accept ride requests.
-- Subscription plans vary by duration and benefits.
-- Plans can be purchased from the "Subscription" section.
-- Plan benefits may include priority ride requests and other perks.
-- Expired subscriptions must be renewed to continue driving.
+### Recharge & Ride Wallet:
+- Drivers maintain a prepaid Ride Wallet (separate from cash/earnings payouts) to accept and complete rides.
+- Recharges provide 10x ride value (for example: recharge ₹100 and receive ₹1,000 ride value).
+- Credited ride value never expires and is non-refundable.
+- Ride charges are deducted only after a ride is successfully completed.
+- Recharge manually anytime from Profile or Dashboard -> Recharge Ride Wallet using Razorpay.
 
 ### Incentives & Bonuses:
 - t2drive offers various incentive programs for active drivers.
@@ -102,7 +102,7 @@ const SYSTEM_PROMPT = `You are the t2drive Support Assistant — a helpful, frie
 - Map: See nearby ride requests and navigate to pickup/drop locations.
 - Earnings: Track daily/weekly/monthly earnings and withdraw funds.
 - Ride Activity: View past and upcoming rides.
-- Profile: Manage account, documents, subscription, and settings.
+- Profile: Manage account, documents, Ride Wallet recharges, and settings.
 - Help Center: Access FAQs, contact support, and chat with this assistant.
 - Dark mode and light mode are available in settings.
 - Multiple language support available.

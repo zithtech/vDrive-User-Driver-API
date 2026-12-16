@@ -6,8 +6,11 @@ const router = Router();
 // Driver routes
 router.post('/request/:driverId', KycController.requestKyc);
 router.get('/token/:sessionId', KycController.getToken);
+router.post('/token/renew/:sessionId', KycController.renewToken);
 router.get('/status/:driverId', KycController.getStatus);
 router.post('/cancel/:sessionId', KycController.cancelKyc);
+router.post('/driver-accept/:sessionId', KycController.driverAcceptKyc);
+router.post('/driver-decline/:sessionId', KycController.driverDeclineKyc);
 router.post('/retry/:sessionId', KycController.retryKyc);
 router.post('/timeout-to-schedule/:sessionId', KycController.timeoutToSchedule);
 router.get('/appointment/:driverId', KycController.getAppointment);

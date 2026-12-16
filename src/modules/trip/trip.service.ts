@@ -27,6 +27,7 @@ import { DriverReferralService } from '../driver-referrals/driver-referral.servi
 import { CouponService } from '../coupon-management/coupon.service';
 import { UserStatus } from '../../enums/user.enums';
 import { SUPPORTED_OUTSTATION_LOCATIONS, OutstationLocation } from './outstationLocations';
+import { RideWalletService } from '../ride-wallet/ride-wallet.service';
 // Keep global map
 const tripBroadcastTimers = new Map<string, NodeJS.Timeout>();
 // 🛡️ Track cancelled trip IDs to block stale re-broadcasts
@@ -78,10 +79,25 @@ async function publishAdminTripUpdate(tripId: string, status: string, driverId?:
 
 export const TripService = {
   async getTrips(bookingType?: string, driverId?: string, onboardingStatus?: string) {
-    // If it's a driver and they are requesting scheduled rides
-    if (bookingType === 'SCHEDULED' && onboardingStatus !== 'SUBSCRIPTION_ACTIVE' && onboardingStatus !== 'ACTIVE') {
-      // 🛡️ Return empty list if no active subscription
-      return [];
+    // Scheduled ride pool requires verified onboarding and sufficient Ride Wallet balance
+    const verifiedStatuses = new Set([
+      'ACTIVE',
+      'ONBOARDING_COMPLETED',
+      'DOCUMENTS_APPROVED',
+      'DOCUMENTS_VERIFIED',
+      'SUBSCRIPTION_ACTIVE',
+    ]);
+
+    if (bookingType === 'SCHEDULED') {
+      if (onboardingStatus && !verifiedStatuses.has(onboardingStatus)) {
+        return [];
+      }
+      if (driverId) {
+        const eligibility = await RideWalletService.checkDriverEligibility(driverId);
+        if (!eligibility.eligible) {
+          return [];
+        }
+      }
     }
 
     return await TripRepository.findActiveRequests(bookingType, driverId);
@@ -340,6 +356,18 @@ export const TripService = {
     const driver = await DriverRepository.findById(driverId);
     if (!driver) {
       throw { statusCode: 404, message: 'Driver not found' };
+    }
+
+    // Read-only Ride Wallet eligibility check before accepting a ride (never deduct on accept)
+    const walletEligibility = await RideWalletService.checkDriverEligibility(driverId);
+    if (!walletEligibility.eligible) {
+      throw {
+        statusCode: 400,
+        code: 'INSUFFICIENT_RIDE_WALLET_BALANCE',
+        message:
+          walletEligibility.reason ||
+          'Insufficient ride wallet balance. Please recharge before accepting rides.',
+      };
     }
 
     // Conflict Check 1: Must not be already on a trip
@@ -1120,6 +1148,22 @@ export const TripService = {
     const trip = await TripRepository.findById(tripId);
     if (!trip) throw { statusCode: 404, message: 'Trip not found' };
 
+    if (trip.trip_status === TripStatus.COMPLETED) {
+      // Idempotent retry: ensure settlement deduction ran at most once and return trip
+      if (trip.driver_id) {
+        try {
+          await RideWalletService.deductForCompletedRide({
+            ride_id: tripId,
+            driver_id: trip.driver_id,
+            tripRecord: trip,
+          });
+        } catch (walletErr: any) {
+          logger.error(`Idempotent post-ride wallet deduction check failed for trip ${tripId}: ${walletErr?.message}`);
+        }
+      }
+      return trip;
+    }
+
     await this.updateTrip(tripId, {
       trip_status: TripStatus.COMPLETED,
       ended_at: new Date(),
@@ -1239,6 +1283,21 @@ export const TripService = {
     }
 
     const updatedTrip = await TripRepository.findById(tripId);
+
+    // Deduct Ride Wallet balance strictly AFTER confirmed trip completion
+    if (driverId && updatedTrip) {
+      try {
+        await RideWalletService.deductForCompletedRide({
+          ride_id: tripId,
+          driver_id: driverId,
+          tripRecord: updatedTrip,
+        });
+      } catch (walletErr: any) {
+        logger.error(
+          `Post-completion Ride Wallet deduction failed for trip ${tripId}: ${walletErr?.message || walletErr}`
+        );
+      }
+    }
 
     // broadcastTripUpdate(tripId, { status: TripStatus.COMPLETED, type: 'trip_updated', trip: updatedTrip });
 

@@ -115,8 +115,7 @@ export const PaymentService = {
         if (order && order.driver_id) {
           const { DriverService } = require('../drivers/driver.service');
           await DriverService.updateDriver(order.driver_id, {
-            onboarding_status: 'SUBSCRIPTION_ACTIVE',
-            subscription_active: true,
+            onboarding_status: 'ACTIVE',
           });
         }
 

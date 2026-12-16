@@ -30,13 +30,15 @@ export const DriverReferralRepository = {
   async findByRefereeId(
     refereeId: string,
     referralType: 'DRIVER' | 'CUSTOMER',
-    client?: any
+    client?: any,
+    lockForUpdate = false
   ): Promise<DriverReferral | null> {
     const q = client ? client.query.bind(client) : query;
-    const result = await q('SELECT * FROM referrals WHERE referee_id = $1 AND referral_type = $2', [
-      refereeId,
-      referralType,
-    ]);
+    const lockSql = lockForUpdate ? 'FOR UPDATE' : '';
+    const result = await q(
+      `SELECT * FROM referrals WHERE referee_id = $1 AND referral_type = $2 ${lockSql}`,
+      [refereeId, referralType]
+    );
     return result.rows[0] || null;
   },
 

@@ -163,6 +163,29 @@ export const DriverNotifications = {
       androidChannelId: 'ride_requests',
     }),
 
+  rideWalletTransaction: (
+    fcmToken: string,
+    title: string,
+    body: string,
+    extraData?: Record<string, string>
+  ) =>
+    sendToDevice(fcmToken, {
+      type: DriverNotificationType.WALLET_TRANSACTION,
+      title,
+      body,
+      data: extraData,
+      androidChannelId: 'ride_requests',
+    }),
+
+  lowRideWalletBalance: (fcmToken: string, balance: string, deductedAmount?: string) =>
+    sendToDevice(fcmToken, {
+      type: DriverNotificationType.LOW_WALLET_BALANCE,
+      title: 'Low Ride Wallet Balance ⚠️',
+      body: `Your remaining ride wallet balance is ₹${balance}. Recharge now to get 10x ride value and stay eligible for rides.`,
+      data: { balance, ...(deductedAmount ? { deducted_amount: deductedAmount } : {}) },
+      androidChannelId: 'ride_requests',
+    }),
+
   subscriptionActivated: (fcmToken: string, planName: string, isRenewal: boolean) =>
     sendToDevice(fcmToken, {
       type: DriverNotificationType.SUBSCRIPTION_ACTIVATED,

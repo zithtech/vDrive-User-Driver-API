@@ -33,12 +33,12 @@ export const DriverReferralController = {
         await DriverRepository.update(driverId, { referral_code: referralCode });
       }
 
-      const config = await DriverReferralRepository.getActiveConfig('DRIVER');
-      const refereeReward = config ? config.referee_reward : 100;
+      const refConfig = await DriverReferralRepository.getActiveConfig('DRIVER');
+      const refereeReward = refConfig ? refConfig.referee_reward : 100;
 
       return successResponse(res, 200, 'Referral code fetched successfully', {
         referral_code: referralCode,
-        share_message: `Hey! Join T2drive using my code ${referralCode} and get ₹${refereeReward} subscription discount after your first ride! Download now: ${config.referralDownloadUrl}`,
+        share_message: `Hey! Join T2drive using my code ${referralCode} and get ₹${refereeReward} bonus Ride Wallet value after your first completed ride! Download now: ${config.referralDownloadUrl}`,
       });
     } catch (err: any) {
       logger.error(`Error fetching referral code: ${err.message}`);
@@ -107,13 +107,13 @@ export const DriverReferralController = {
         });
       }
 
-      const config = await DriverReferralRepository.getActiveConfig('DRIVER');
-      const refereeReward = config ? config.referee_reward : 100;
+      const refConfig = await DriverReferralRepository.getActiveConfig('DRIVER');
+      const refereeReward = refConfig ? refConfig.referee_reward : 100;
 
       return successResponse(res, 200, 'Referral code is valid', {
         valid: true,
         referral_code: cleanCode,
-        message: `Code applied! You will receive ₹${refereeReward} off on your subscription after your first ride.`,
+        message: `Code applied! You will receive ₹${refereeReward} bonus Ride Wallet value after your first completed ride.`,
       });
     } catch (err: any) {
       logger.error(`Error applying referral code: ${err.message}`);

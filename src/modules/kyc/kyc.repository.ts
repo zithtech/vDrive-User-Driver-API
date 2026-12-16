@@ -107,7 +107,7 @@ export class KycRepository {
     await this.ensureTable();
     const sql = `
       SELECT * FROM video_kyc_sessions
-      WHERE driver_id = $1 AND status IN ('QUEUED', 'IN_CALL')
+      WHERE driver_id = $1 AND status IN ('QUEUED', 'RINGING', 'IN_CALL')
       ORDER BY created_at DESC
       LIMIT 1
     `;

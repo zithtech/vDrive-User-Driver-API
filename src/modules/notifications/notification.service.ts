@@ -37,7 +37,7 @@ export const NotificationService = {
 
     // 🛡️ Global Rate-limit (Distributed Lock): prevent duplicate notifications for the same trip within 10s
     // Using tripId and driverId in the lock key to ensure absolute uniqueness across servers
-    const tripId = data?.trip_id || data?.bookingId || data?.tripId || '';
+    const tripId = data?.trip_id || data?.bookingId || data?.tripId || data?.sessionId || '';
     const targetId = data?.driverId || data?.driver_id || token.substring(0, 8);
     const lockKey = `notif:${targetId}:${title}:${tripId}`;
 

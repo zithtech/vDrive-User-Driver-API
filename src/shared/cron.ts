@@ -1,6 +1,4 @@
 import cron from 'node-cron';
-import { SubscriptionRepository } from '../modules/subscriptions/subscription.repository';
-import { SubscriptionService } from '../modules/subscriptions/subscription.service';
 import { TripSchedulerService } from '../modules/trip/trip-scheduler.service';
 import { acquireLock, releaseLock } from './redis';
 import { notifyAdmin } from './eventBus';
@@ -12,25 +10,8 @@ import { UserService } from '../modules/users/user.service';
 import { query } from './database';
 
 export const initCronJobs = () => {
-  // Daily at midnight
-  cron.schedule('0 0 * * *', async () => {
-    const lockKey = 'daily_subscription_expiry';
-    const hasLock = await acquireLock(lockKey, 3600); // 1 hour TTL for daily job
-    if (!hasLock) return;
-
-    logger.info('Running daily subscription expiration job...');
-    try {
-      const expiredCount = await SubscriptionRepository.expireReachedSubscriptions();
-      logger.info(`Successfully expired ${expiredCount} subscriptions.`);
-      
-      // Also send out expiry warnings for tomorrow
-      await SubscriptionService.sendExpiryWarnings();
-    } catch (error) {
-      logger.error('Error running subscription expiration job:', error);
-    } finally {
-      await releaseLock(lockKey);
-    }
-  });
+  // Subscription expiration & expiry-warning jobs permanently removed:
+  // Ride Wallet balances never expire and auto-renewal is disabled.
 
   // Trip Scheduler: Every minute
   cron.schedule('* * * * *', async () => {
