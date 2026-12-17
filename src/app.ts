@@ -21,8 +21,15 @@ app.use('/uploads', express.static(path.join(__dirname, '../uploads')));
 
 // app.use(xssClean());
 
-// Body parsing
-app.use(express.json({ limit: '10mb' }));
+// Body parsing (preserve rawBody for Razorpay webhook signature verification)
+app.use(
+  express.json({
+    limit: '10mb',
+    verify: (req: any, _res, buf) => {
+      req.rawBody = buf;
+    },
+  })
+);
 app.use(express.urlencoded({ extended: true }));
 app.use(cookieParser());
 

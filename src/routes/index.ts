@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import crypto from 'crypto';
 import userRoutes from '../modules/users/user.routes';
 import driverRoutes from '../modules/drivers/driver.routes';
 import authRoutes from '../modules/auth/auth.routes';
@@ -12,7 +13,12 @@ import simulationRoutes from '../modules/simulation/simulation.routes';
 import tripTransactionRoutes from '../modules/triptransactions/triptransaction.routes';
 import pricingRoutes from '../modules/pricing/pricing.routes';
 import subscriptionRoutes from '../modules/subscriptions/subscription.routes';
-import { SubscriptionController } from '../modules/subscriptions/subscription.controller';
+import {
+  rideWalletRouter,
+  rideWalletAdminRouter,
+} from '../modules/ride-wallet/ride-wallet.routes';
+import { RideWalletController } from '../modules/ride-wallet/ride-wallet.controller';
+import { RideWalletService } from '../modules/ride-wallet/ride-wallet.service';
 import driverDocumentsRoutes from '../modules/drivers/driver-documents.routes';
 import tripVerificationRoutes from '../modules/drivers/trip-verification.routes';
 import adminRoutes from '../modules/admin/admin.routes';
@@ -70,9 +76,47 @@ router.use('/referrals', referralRoutes);
 router.use('/drivers/referral', driverReferralRoutes);
 
 // Razorpay Webhook (Public — Razorpay verifies via signature, not auth token)
-router.post('/webhooks/razorpay', SubscriptionController.handleRazorpayWebhook);
+router.post('/webhooks/razorpay', async (req: any, res) => {
+  try {
+    const webhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET;
+    if (webhookSecret) {
+      const receivedSignature = String(req.headers['x-razorpay-signature'] || '');
+      const rawPayload = req.rawBody ? req.rawBody : Buffer.from(JSON.stringify(req.body || {}));
+      const expectedSignature = crypto
+        .createHmac('sha256', webhookSecret)
+        .update(rawPayload)
+        .digest('hex');
+
+      const bufA = Buffer.from(receivedSignature, 'utf8');
+      const bufB = Buffer.from(expectedSignature, 'utf8');
+      if (bufA.length === 0 || bufA.length !== bufB.length || !crypto.timingSafeEqual(bufA, bufB)) {
+        logger.warn('Razorpay webhook signature verification failed');
+        return res.status(400).json({ error: 'Invalid signature' });
+      }
+    }
+
+    const { event, payload } = req.body || {};
+    const eventId = String(req.headers['x-razorpay-event-id'] || `evt_${Date.now()}`);
+    logger.info(`Received Razorpay webhook: ${event} (${eventId})`);
+
+    const rwResult = await RideWalletService.handleRazorpayWebhook(eventId, event, payload);
+    if (rwResult.handledByRideWallet) {
+      return res.status(200).json(rwResult);
+    }
+
+    // Legacy subscription webhooks are acknowledged cleanly without extending obsolete subscriptions
+    logger.info(`Ignored non-ride-wallet Razorpay webhook event: ${event} (${eventId})`);
+    return res.status(200).json({ success: true, ignored: true });
+  } catch (error: any) {
+    logger.error(`Razorpay webhook processing error: ${error?.message || error}`);
+    return res.status(200).json({ success: false, error: error?.message || 'Webhook error' });
+  }
+});
 
 router.use(isAuthenticatedOrService);
+router.get('/recharge-plans', RideWalletController.getRechargePlans);
+router.use('/wallet', rideWalletRouter);
+router.use('/admin/ride-wallet', rideWalletAdminRouter);
 router.use('/invoices', emailRoutes);
 router.use('/subscriptions', subscriptionRoutes);
 router.use('/admin', adminRoutes);

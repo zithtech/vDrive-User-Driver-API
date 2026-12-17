@@ -5,6 +5,8 @@ import { DriverReferralRepository } from './driver-referral.repository';
 import { DriverRepository } from '../drivers/driver.repository';
 import { PromoService } from '../promos/promo.service';
 import { NotificationService } from '../notifications/notification.service';
+import { RideWalletRepository } from '../ride-wallet/ride-wallet.repository';
+import { emitToRoom } from '../../sockets/socket';
 import { logger } from '../../shared/logger';
 import { getClient } from '../../shared/database';
 
@@ -15,8 +17,13 @@ export const DriverReferralService = {
     try {
       await client.query('BEGIN');
 
-      // 1. Check if driver was referred
-      const referral = await DriverReferralRepository.findByRefereeId(driverId, 'DRIVER', client);
+      // 1. Check & lock referral row so concurrent completions never double-award
+      const referral = await DriverReferralRepository.findByRefereeId(
+        driverId,
+        'DRIVER',
+        client,
+        true
+      );
       if (!referral || referral.status === 'COMPLETED') {
         await client.query('ROLLBACK');
         return;
@@ -70,6 +77,7 @@ export const DriverReferralService = {
             referrer.driverId as string,
             REFERRER_REWARD,
             'REFERRER',
+            referral.id,
             `Reward for referring ${referee?.full_name || 'a new driver'}`,
             client
           );
@@ -91,6 +99,7 @@ export const DriverReferralService = {
             referee.driverId as string,
             REFEREE_REWARD,
             'REFEREE',
+            referral.id,
             `Welcome reward for joining via referral`,
             client
           );
@@ -112,26 +121,49 @@ export const DriverReferralService = {
   async issueWalletReward(
     driverId: string,
     amount: number,
-    type: string,
+    type: 'REFERRER' | 'REFEREE',
+    referralId: string,
     description: string,
     client?: any
   ) {
     try {
-      // 1. Add credit to driver's wallet
-      await DriverRepository.addToWallet(driverId, amount, 'REFERRAL_REWARD', description, client);
+      // Credit dedicated 10x Ride-Value Wallet (1x bonus ride value, never old cash driver_wallets)
+      const creditRes = await RideWalletRepository.creditReferralReward({
+        driverId,
+        amount,
+        referralId,
+        rewardRole: type,
+        description: `Referral reward: ${description}`,
+        client,
+      });
 
-      // 2. Send Push Notification
-      const title = '🎁 Referral Reward Received!';
-      const body = `Congratulations! ₹${amount} has been added to your wallet rewards for: ${description}.`;
+      if (!creditRes.alreadyCredited) {
+        try {
+          const payload = {
+            available_balance: creditRes.wallet.available_balance,
+            total_credited: creditRes.wallet.total_credited,
+            total_deducted: creditRes.wallet.total_deducted,
+            transaction_reference: creditRes.transaction?.transaction_reference || null,
+          };
+          emitToRoom(`driver_${driverId}`, 'WALLET_CREDITED', payload);
+          emitToRoom(`driver_${driverId}`, 'WALLET_UPDATED', payload);
+        } catch {
+          // Socket server may not be running in tests
+        }
 
-      await NotificationService.sendNotificationToDriver(driverId, title, body, {
-        type: 'REFERRAL_REWARD',
-        amount: amount.toString(),
-      }).catch((err) => logger.error(`Failed to send referral notification to ${driverId}:`, err));
+        const title = '🎁 Referral Ride Bonus Credited!';
+        const body = `Congratulations! ₹${amount} bonus ride value has been added to your Ride Wallet for: ${description}.`;
+
+        await NotificationService.sendNotificationToDriver(driverId, title, body, {
+          type: 'WALLET_TRANSACTION',
+          source: 'REFERRAL_REWARD',
+          amount: amount.toString(),
+        }).catch((err) => logger.error(`Failed to send referral notification to ${driverId}:`, err));
+      }
 
       return true;
     } catch (error) {
-      logger.error(`Error issuing wallet reward to ${driverId}:`, error);
+      logger.error(`Error issuing referral ride wallet reward to ${driverId}:`, error);
       throw error;
     }
   },
@@ -163,12 +195,12 @@ export const DriverReferralService = {
       promo_type: 'REFERRAL_REWARD',
     };
 
-    const promo = await PromoService.createPromo(promoData);
+    const promo = await PromoService.createPromo(promoData, client);
 
     // 2. Send Push Notification
-    const title = '🎁 Referral Reward Received!';
+    const title = '🎁 Referral Bonus Coupon Received!';
     const amountStr = discountType === 'percentage' ? `${amount}%` : `₹${amount}`;
-    const body = `Congratulations! You've earned a ${amountStr} coupon for: ${description}. Use code ${code} for your next subscription.`;
+    const body = `Congratulations! You've earned a ${amountStr} bonus Ride Value promo coupon (${code}) for: ${description}. Apply it on your next Ride Wallet recharge!`;
 
     await NotificationService.sendNotificationToDriver(driverId, title, body, {
       type: 'REFERRAL_COUPON',

@@ -10,14 +10,21 @@ export class KycController {
   public static async requestKyc(req: Request, res: Response): Promise<void> {
     try {
       const { driverId } = req.params;
-      const { location } = req.body || {};
+      const { location, initiatedBy, callDirection, sendPushNotification, adminId, adminName } = req.body || {};
+      const headerAdminId = req.headers['x-admin-id'] as string | undefined;
 
       if (!driverId) {
         res.status(400).json({ success: false, message: 'Driver ID is required' });
         return;
       }
 
-      const result = await KycService.requestKyc(driverId, location);
+      const result = await KycService.requestKyc(driverId, location, {
+        initiatedBy,
+        callDirection,
+        sendPushNotification,
+        adminId: adminId || headerAdminId,
+        adminName,
+      });
       res.status(200).json({ success: true, data: result });
     } catch (err: any) {
       logger.error('Error in requestKyc controller:', err);
@@ -43,6 +50,26 @@ export class KycController {
       res.status(200).json({ success: true, data: result });
     } catch (err: any) {
       logger.error('Error in getToken controller:', err);
+      res.status(500).json({ success: false, message: err.message || 'Internal server error' });
+    }
+  }
+
+  /**
+   * Driver / Admin: Renew expiring Agora RTC Token
+   * POST /api/kyc/video/token/renew/:sessionId
+   */
+  public static async renewToken(req: Request, res: Response): Promise<void> {
+    try {
+      const { sessionId } = req.params;
+      if (!sessionId) {
+        res.status(400).json({ success: false, message: 'Session ID is required' });
+        return;
+      }
+
+      const result = await KycService.renewToken(sessionId);
+      res.status(200).json({ success: true, data: result });
+    } catch (err: any) {
+      logger.error('Error in renewToken controller:', err);
       res.status(500).json({ success: false, message: err.message || 'Internal server error' });
     }
   }
@@ -75,6 +102,28 @@ export class KycController {
   public static async cancelKyc(req: Request, res: Response): Promise<void> {
     try {
       const { sessionId } = req.params;
+      const { driverId, action } = req.body || {};
+
+      if (!sessionId) {
+        res.status(400).json({ success: false, message: 'Session ID is required' });
+        return;
+      }
+
+      const result = await KycService.cancelKyc(sessionId, driverId, action);
+      res.status(200).json({ success: true, data: result });
+    } catch (err: any) {
+      logger.error('Error in cancelKyc controller:', err);
+      res.status(500).json({ success: false, message: err.message || 'Internal server error' });
+    }
+  }
+
+  /**
+   * Driver: Accept incoming Admin Video KYC call
+   * POST /api/kyc/video/driver-accept/:sessionId
+   */
+  public static async driverAcceptKyc(req: Request, res: Response): Promise<void> {
+    try {
+      const { sessionId } = req.params;
       const { driverId } = req.body || {};
 
       if (!sessionId) {
@@ -82,10 +131,32 @@ export class KycController {
         return;
       }
 
-      const result = await KycService.cancelKyc(sessionId, driverId);
+      const result = await KycService.driverAcceptKyc(sessionId, driverId);
       res.status(200).json({ success: true, data: result });
     } catch (err: any) {
-      logger.error('Error in cancelKyc controller:', err);
+      logger.error('Error in driverAcceptKyc controller:', err);
+      res.status(400).json({ success: false, message: err.message || 'Could not accept call' });
+    }
+  }
+
+  /**
+   * Driver: Decline incoming Admin Video KYC call
+   * POST /api/kyc/video/driver-decline/:sessionId
+   */
+  public static async driverDeclineKyc(req: Request, res: Response): Promise<void> {
+    try {
+      const { sessionId } = req.params;
+      const { driverId, reason } = req.body || {};
+
+      if (!sessionId) {
+        res.status(400).json({ success: false, message: 'Session ID is required' });
+        return;
+      }
+
+      const result = await KycService.driverDeclineKyc(sessionId, driverId, reason);
+      res.status(200).json({ success: true, data: result });
+    } catch (err: any) {
+      logger.error('Error in driverDeclineKyc controller:', err);
       res.status(500).json({ success: false, message: err.message || 'Internal server error' });
     }
   }

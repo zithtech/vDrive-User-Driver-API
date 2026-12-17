@@ -98,8 +98,8 @@ export const PromoService = {
     return await PromoRepository.findById(id);
   },
 
-  async createPromo(data: any) {
-    return await PromoRepository.create(data);
+  async createPromo(data: any, client?: any) {
+    return await PromoRepository.create(data, client);
   },
 
   async updatePromo(id: number, data: any) {

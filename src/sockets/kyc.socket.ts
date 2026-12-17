@@ -85,6 +85,35 @@ export default function registerKycSocket(io: Server, socket: any) {
     }
   });
 
+  // Driver answers incoming Admin Video KYC call via socket
+  socket.on('KYC_DRIVER_ACCEPT', async (data: { sessionId: string; driverId?: string }, callback?: (res: any) => void) => {
+    try {
+      const { sessionId } = data || {};
+      const driverId = data?.driverId || socket.driverId;
+      if (!sessionId) return;
+      const result = await KycService.driverAcceptKyc(sessionId, driverId);
+      socket.join(`kyc_session_${sessionId}`);
+      callback?.({ success: true, data: result });
+    } catch (err: any) {
+      logger.error(`[KYC Socket] Error in KYC_DRIVER_ACCEPT: ${err.message}`);
+      callback?.({ success: false, message: err.message || 'Could not accept Video KYC call' });
+    }
+  });
+
+  // Driver declines incoming Admin Video KYC call via socket
+  socket.on('KYC_DRIVER_DECLINE', async (data: { sessionId: string; driverId?: string; reason?: string }, callback?: (res: any) => void) => {
+    try {
+      const { sessionId, reason } = data || {};
+      const driverId = data?.driverId || socket.driverId;
+      if (!sessionId) return;
+      const result = await KycService.driverDeclineKyc(sessionId, driverId, reason);
+      callback?.({ success: true, data: result });
+    } catch (err: any) {
+      logger.error(`[KYC Socket] Error in KYC_DRIVER_DECLINE: ${err.message}`);
+      callback?.({ success: false, message: err.message || 'Could not decline Video KYC call' });
+    }
+  });
+
   // Driver joined Agora video call
   socket.on('KYC_DRIVER_JOINED', async (data: { sessionId: string }) => {
     try {

@@ -5,92 +5,37 @@ import { SubscriptionRepository } from './subscription.repository';
 import { successResponse, errorResponse } from '../../shared/errorHandler';
 import { logger } from '../../shared/logger';
 
+const SUBSCRIPTIONS_REMOVED_MSG =
+  'Subscription plans and auto-renewals have been discontinued. Please use the 10x Ride Wallet recharge endpoints.';
+
 export const SubscriptionController = {
-  // ─── Existing: One-Time Payment Flow ─────────────────────────────────
-  async createOrder(req: any, res: Response, next: NextFunction) {
-    try {
-      const driverId = req.user.id;
-      const order = await SubscriptionService.createOrder(driverId, req.body);
-      return successResponse(res, 201, 'Order created successfully', order);
-    } catch (error: any) {
-      logger.error(`Error in createOrder: ${error.message}`);
-      next(error);
-    }
+  // Discontinued Subscription Purchase / Auto-Renew Endpoints (410 Gone)
+  async createOrder(_req: any, res: Response) {
+    return errorResponse(res, 410, SUBSCRIPTIONS_REMOVED_MSG, { code: 'SUBSCRIPTIONS_DISCONTINUED' });
   },
 
-  async verifyPayment(req: any, res: Response, next: NextFunction) {
-    try {
-      const driverId = req.user.id;
-      const result = await SubscriptionService.verifyPayment(driverId, req.body);
-      return successResponse(res, 200, 'Payment verified and subscription activated', result);
-    } catch (error: any) {
-      next(error);
-    }
+  async verifyPayment(_req: any, res: Response) {
+    return errorResponse(res, 410, SUBSCRIPTIONS_REMOVED_MSG, { code: 'SUBSCRIPTIONS_DISCONTINUED' });
   },
 
-  // ─── New: Auto-Subscription (Razorpay Subscriptions API) ────────────
-  async createAutoSubscription(req: any, res: Response, next: NextFunction) {
-    try {
-      const driverId = req.user.id;
-      const result = await SubscriptionService.createAutoSubscription(driverId, req.body);
-      return successResponse(res, 201, 'Auto-subscription created successfully', result);
-    } catch (error: any) {
-      logger.error(`Error in createAutoSubscription: ${error.message}`);
-      next(error);
-    }
+  async createAutoSubscription(_req: any, res: Response) {
+    return errorResponse(res, 410, SUBSCRIPTIONS_REMOVED_MSG, { code: 'SUBSCRIPTIONS_DISCONTINUED' });
   },
 
-  async verifySubscriptionPayment(req: any, res: Response, next: NextFunction) {
-    try {
-      const driverId = req.user.id;
-      const result = await SubscriptionService.verifySubscriptionPayment(driverId, req.body);
-      return successResponse(res, 200, 'Subscription payment verified and activated', result);
-    } catch (error: any) {
-      logger.error(`Error in verifySubscriptionPayment: ${error.message}`);
-      next(error);
-    }
+  async verifySubscriptionPayment(_req: any, res: Response) {
+    return errorResponse(res, 410, SUBSCRIPTIONS_REMOVED_MSG, { code: 'SUBSCRIPTIONS_DISCONTINUED' });
   },
 
-  // ─── New: Preview Plan Change (Proration Math) ──────────────────────
-  async previewPlanChange(req: any, res: Response, next: NextFunction) {
-    try {
-      const driverId = req.user.id;
-      const { plan_id, billing_cycle } = req.query;
-      const preview = await SubscriptionService.previewPlanChange(
-        driverId,
-        Number(plan_id),
-        billing_cycle as string
-      );
-      return successResponse(res, 200, 'Plan change preview generated', preview);
-    } catch (error: any) {
-      logger.error(`Error in previewPlanChange: ${error.message}`);
-      next(error);
-    }
+  async previewPlanChange(_req: any, res: Response) {
+    return errorResponse(res, 410, SUBSCRIPTIONS_REMOVED_MSG, { code: 'SUBSCRIPTIONS_DISCONTINUED' });
   },
 
-  // ─── New: Toggle Auto-Renew ─────────────────────────────────────────
-  async toggleAutoRenew(req: any, res: Response, next: NextFunction) {
-    try {
-      const driverId = req.user.id;
-      const { auto_renew } = req.body;
-      const result = await SubscriptionService.toggleAutoRenew(driverId, auto_renew);
-      return successResponse(res, 200, `Auto-renew ${auto_renew ? 'enabled' : 'disabled'} successfully`, result);
-    } catch (error: any) {
-      logger.error(`Error in toggleAutoRenew: ${error.message}`);
-      next(error);
-    }
+  async toggleAutoRenew(_req: any, res: Response) {
+    return errorResponse(res, 410, SUBSCRIPTIONS_REMOVED_MSG, { code: 'SUBSCRIPTIONS_DISCONTINUED' });
   },
 
-  // ─── New: Wallet Payment Flow ───────────────────────────────────────
-  async buyWithWallet(req: any, res: Response, next: NextFunction) {
-    try {
-      const driverId = req.user.id;
-      const result = await SubscriptionService.purchaseSubscriptionWithWallet(driverId, req.body);
-      return successResponse(res, 201, 'Subscription purchased successfully with wallet', result);
-    } catch (error: any) {
-      logger.error(`Error in buyWithWallet: ${error.message}`);
-      next(error);
-    }
+  async buyWithWallet(_req: any, res: Response) {
+    return errorResponse(res, 410, SUBSCRIPTIONS_REMOVED_MSG, { code: 'SUBSCRIPTIONS_DISCONTINUED' });
   },
 
   // ─── Existing: Queries ──────────────────────────────────────────────
@@ -104,13 +49,8 @@ export const SubscriptionController = {
     }
   },
 
-  async getAllPlans(req: Request, res: Response, next: NextFunction) {
-    try {
-      const plans = await SubscriptionRepository.getAllPlans();
-      return successResponse(res, 200, 'Plans fetched successfully', plans);
-    } catch (error: any) {
-      next(error);
-    }
+  async getAllPlans(_req: Request, res: Response) {
+    return errorResponse(res, 410, SUBSCRIPTIONS_REMOVED_MSG, { code: 'SUBSCRIPTIONS_DISCONTINUED' });
   },
 
   async getAllActiveSubscriptions(req: Request, res: Response, next: NextFunction) {
@@ -119,7 +59,7 @@ export const SubscriptionController = {
       return successResponse(
         res,
         200,
-        'All active subscriptions fetched successfully',
+        'Historical active subscriptions fetched successfully',
         subscriptions
       );
     } catch (error: any) {
@@ -131,44 +71,41 @@ export const SubscriptionController = {
     try {
       const driverId = req.user.id;
       const history = await SubscriptionService.getSubscriptionHistory(driverId);
-      return successResponse(res, 200, 'Subscription history fetched successfully', history);
+      return successResponse(res, 200, 'Historical subscription records fetched successfully', history);
     } catch (error: any) {
       logger.error(`Error in getSubscriptionHistory: ${error.message}`);
       next(error);
     }
   },
 
-  // ─── New: Razorpay Webhook (Public, No Auth) ────────────────────────
+  // Deprecated subscription webhook handler (legacy records no longer auto-renew)
   async handleRazorpayWebhook(req: Request, res: Response) {
     try {
       const webhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET;
-
-      // Verify webhook signature if secret is configured
       if (webhookSecret) {
         const receivedSignature = req.headers['x-razorpay-signature'] as string;
+        const rawPayload = (req as any).rawBody
+          ? (req as any).rawBody
+          : Buffer.from(JSON.stringify(req.body || {}));
         const expectedSignature = crypto
           .createHmac('sha256', webhookSecret)
-          .update(JSON.stringify(req.body))
+          .update(rawPayload)
           .digest('hex');
 
-        if (receivedSignature !== expectedSignature) {
+        const bufA = Buffer.from(String(receivedSignature || ''), 'utf8');
+        const bufB = Buffer.from(expectedSignature, 'utf8');
+        if (bufA.length === 0 || bufA.length !== bufB.length || !crypto.timingSafeEqual(bufA, bufB)) {
           logger.warn('Razorpay webhook signature verification failed');
           return res.status(400).json({ error: 'Invalid signature' });
         }
       }
 
-      const { event, payload } = req.body;
-      const eventId = req.headers['x-razorpay-event-id'] as string || `evt_${Date.now()}`;
-
-      logger.info(`Received Razorpay webhook: ${event} (${eventId})`);
-
-      const result = await SubscriptionService.handleWebhook(eventId, event, payload);
-
-      // Always return 200 to Razorpay to prevent retries
-      return res.status(200).json(result);
+      const { event } = req.body;
+      const eventId = (req.headers['x-razorpay-event-id'] as string) || `evt_${Date.now()}`;
+      logger.info(`Ignored legacy subscription webhook: ${event} (${eventId})`);
+      return res.status(200).json({ success: true, ignored: true });
     } catch (error: any) {
       logger.error(`Razorpay webhook processing error: ${error.message}`);
-      // Still return 200 to prevent Razorpay from retrying (we've logged the error)
       return res.status(200).json({ success: false, error: error.message });
     }
   },

@@ -26,6 +26,9 @@ const RIDE_NOTIFICATION_TYPES = new Set([
   'SCHEDULED_RIDE_CREATED',
   'SCHEDULED_REMINDER',
   'SCHEDULED_RIDE_STARTED',
+  'VIDEO_KYC_INCOMING_CALL',
+  'VIDEO_KYC_CALL_CANCELLED',
+  'VIDEO_KYC_CALL_MISSED',
 ]);
 
 // ─── Initialize Firebase Admin ────────────────────────────────────────────────
@@ -73,13 +76,14 @@ initializeFirebase();
 // ─── Build FCM Message ────────────────────────────────────────────────────────
 const buildMessage = (fcmToken: string, payload: NotificationPayload): admin.messaging.Message => {
   const isRideType = RIDE_NOTIFICATION_TYPES.has(payload.type);
+  const isVideoKycCall = payload.type === 'VIDEO_KYC_INCOMING_CALL';
 
   return {
     token: fcmToken,
 
     // 🛡️ Only include `notification` for NON-ride events.
-    // Ride events use data-only messages so the app has full control
-    // over display and deduplication (prevents Android auto-display).
+    // Ride events & Video KYC call signals use data-only messages so the app
+    // has full control over display, full-screen ring, and deduplication.
     ...(!isRideType && {
       notification: {
         title: payload.title || 'T2Drive Alert',
@@ -96,6 +100,7 @@ const buildMessage = (fcmToken: string, payload: NotificationPayload): admin.mes
     },
     android: {
       priority: 'high',
+      ...(isVideoKycCall && { ttl: 45_000 }),
       // Only include android.notification for non-ride events
       ...(!isRideType && {
         notification: {
@@ -105,12 +110,25 @@ const buildMessage = (fcmToken: string, payload: NotificationPayload): admin.mes
       }),
     },
     apns: {
-      headers: { 'apns-priority': '10' },
+      headers: {
+        'apns-priority': '10',
+        ...(isVideoKycCall && {
+          'apns-expiration': String(Math.floor(Date.now() / 1000) + 45),
+        }),
+      },
       payload: {
         aps: {
           sound: payload.sound || 'default',
           contentAvailable: true,
           badge: isRideType ? 0 : 1,
+          ...(isVideoKycCall && {
+            alert: {
+              title: payload.title || 'Incoming Video KYC Call',
+              body: payload.body || 'T2Drive Admin is calling to verify your documents',
+            },
+            category: 'video_kyc_call',
+            interruptionLevel: 'time-sensitive',
+          }),
         },
       },
     },

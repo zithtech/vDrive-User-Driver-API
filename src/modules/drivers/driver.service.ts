@@ -16,6 +16,7 @@ import { DriverOnboardingStatus } from '../../enums/user.enums';
 import { notifyAdmin } from '../../shared/eventBus';
 import { getRedisClient } from '../../shared/redis';
 import { EmailService } from '../email/email.service';
+import { RideWalletService } from '../ride-wallet/ride-wallet.service';
 
 export const DriverService = {
   async createDriver(driverData: CreateDriverInput): Promise<Driver> {
@@ -342,6 +343,18 @@ export const DriverService = {
     const driver = await DriverRepository.findById(driverId);
     if (!driver) {
       throw { statusCode: 404, message: 'Driver not found' };
+    }
+
+    // Verify driver has sufficient Ride Wallet balance before going online (no deduction on go-online)
+    const eligibility = await RideWalletService.checkDriverEligibility(driverId);
+    if (!eligibility.eligible) {
+      throw {
+        statusCode: 400,
+        code: 'INSUFFICIENT_RIDE_WALLET_BALANCE',
+        message:
+          eligibility.reason ||
+          'Insufficient ride wallet balance. Please recharge to go online and accept rides.',
+      };
     }
 
     // Check previous online session to see if driver was inactive for > 7 days

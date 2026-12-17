@@ -128,8 +128,16 @@ export interface Driver {
   availability?: Availability;
   kyc_status?: KYC;
   credit?: Credit; // Legacy, kept for typing compatibility if used elsewhere
-  wallet_balance?: number;
+  wallet_balance?: number; // Legacy wallet balance (untouched)
   has_wallet_pin?: boolean;
+  ride_wallet?: {
+    available_balance: number;
+    total_credited: number;
+    total_deducted: number;
+    low_balance_threshold: number;
+    min_required_balance: number;
+    last_recharge_at: string | null;
+  };
   recharges?: Recharge[];
   creditUsage?: CreditUsage[];
   created_at?: string;

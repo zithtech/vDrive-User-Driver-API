@@ -13,6 +13,7 @@ import {
 } from './driver.model';
 import { DriverReferralRepository } from '../driver-referrals/driver-referral.repository';
 import { DriverOnboardingStatus } from '../../enums/user.enums';
+import { RideWalletRepository } from '../ride-wallet/ride-wallet.repository';
 
 export const DriverRepository = {
   async findDriverById(id: string): Promise<Driver | null> {
@@ -440,7 +441,15 @@ export const DriverRepository = {
       logger.error(`Error fetching credit usage for driver ${id}: ${error}`);
     }
 
-    // Get active subscription
+    // Fetch dedicated Ride-Value Wallet summary (kept strictly separate from legacy driver_wallets / wallet_balance)
+    let rideWallet: any = undefined;
+    try {
+      rideWallet = await RideWalletRepository.getWalletSummary(id);
+    } catch (error) {
+      logger.error(`Error fetching ride wallet summary for driver ${id}: ${error}`);
+    }
+
+    // Get active subscription (legacy read-only metadata, if any)
     let activeSubscription = null;
     try {
       const subscriptionResult = await query(
@@ -465,7 +474,8 @@ export const DriverRepository = {
       recharges,
       creditUsage,
       activityLogs,
-      activeSubscription
+      activeSubscription,
+      rideWallet
     );
   },
 
@@ -519,7 +529,8 @@ export const DriverRepository = {
     recharges: any[] = [],
     creditUsage: any[] = [],
     activityLogs: any[] = [],
-    activeSubscription: any = null
+    activeSubscription: any = null,
+    rideWallet?: any
   ): Promise<Driver> {
     const safeParse = (data: any) => {
       if (!data) return undefined;
@@ -591,8 +602,9 @@ export const DriverRepository = {
       onboarding_status: driver.onboarding_status,
       documents_submitted: driver.documents_submitted,
       credit: { limit: 0, balance: 0, totalRecharged: 0, totalUsed: 0, lastRechargeAt: null }, // Legacy structure mocked
-      wallet_balance: parseFloat(driver.wallet_balance || '0'), // Make sure to fetch this in getDriverById! We will do a separate replace for this. Wait, I should fetch it in the findById query. But findById just does SELECT * FROM drivers. I need to get it from driver_wallets!
+      wallet_balance: parseFloat(driver.wallet_balance || '0'), // Legacy wallet balance (kept separate & untouched)
       has_wallet_pin: !!driver.wallet_pin,
+      ...(rideWallet ? { ride_wallet: rideWallet } : {}),
       recharges: recharges.map((r) => ({
         transactionId: r.id,
         amount: parseFloat(r.amount),
@@ -733,7 +745,10 @@ export const DriverRepository = {
 
       const driverIds = nearbyFromRedis.map((entry) => entry[0]);
 
-      // 2. Query Postgres to filter by availability and get driver details
+      const walletConfig = await RideWalletRepository.getConfig();
+      const minRequiredBalance = Math.max(Number(walletConfig.min_required_balance ?? 1), 0.01);
+
+      // 2. Query Postgres to filter by availability & Ride-Value Wallet balance (no subscription tier restriction)
       const sqlQuery = `
          SELECT
           d.id,
@@ -745,23 +760,15 @@ export const DriverRepository = {
           d.fcm_token,
           d.availability
       FROM drivers d
-      JOIN driver_subscriptions ds ON d.id = ds.driver_id
-      JOIN recharge_plans rp ON ds.plan_id = rp.id
+      JOIN driver_ride_wallets drw ON d.id = drw.driver_id
       WHERE d.id = ANY($1)
         AND (d.availability->>'online')::boolean = true
         AND (d.availability->>'status')::text IN ('ONLINE', 'HAS_UPCOMING_SCHEDULED')
         AND d.status = 'active'
-        AND ds.status = 'active'
-        AND ds.expiry_date >= NOW()
-        AND (
-          ($2::text IN ('ONE_WAY', 'ROUND_TRIP') AND rp.plan_name IN ('Basic', 'Elite', 'Premium'))
-          OR 
-          ($2::text IN ('OUTSTATION_ONE_WAY', 'OUTSTATION_ROUND_TRIP') AND rp.plan_name IN ('Elite', 'Premium'))
-          OR 
-          $2::text IS NULL
-        )
+        AND drw.available_balance > 0
+        AND drw.available_balance >= $2
       `;
-      const { rows } = await query(sqlQuery, [driverIds, rideType || null]);
+      const { rows } = await query(sqlQuery, [driverIds, minRequiredBalance]);
 
       // 3. Combine DB details with real-time Redis coordinates
       const onlineDrivers = rows.map((dbDriver) => {
@@ -786,6 +793,9 @@ export const DriverRepository = {
 
   async findNearbyDriversPostGIS(lng: number, lat: number, radiusMeters: number, rideType?: string) {
     logger.info(`findNearbyDriversPostGIS: lng=${lng}, lat=${lat}, radius=${radiusMeters}, rideType=${rideType}`);
+    const walletConfig = await RideWalletRepository.getConfig();
+    const minRequiredBalance = Math.max(Number(walletConfig.min_required_balance ?? 1), 0.01);
+
     const sqlQuery = `
        SELECT
         d.id,
@@ -800,26 +810,18 @@ export const DriverRepository = {
         d.availability,
         ROUND(ST_Distance(d.location, ST_MakePoint($1, $2)::geography)::numeric, 0) as distance_meters
     FROM drivers d
-    JOIN driver_subscriptions ds ON d.id = ds.driver_id
-    JOIN recharge_plans rp ON ds.plan_id = rp.id
+    JOIN driver_ride_wallets drw ON d.id = drw.driver_id
     WHERE (d.availability->>'online')::boolean = true
       AND (d.availability->>'status')::text IN ('ONLINE', 'HAS_UPCOMING_SCHEDULED')
       AND d.status = 'active'
-      AND ds.status = 'active'
-      AND ds.expiry_date >= NOW()
+      AND drw.available_balance > 0
+      AND drw.available_balance >= $4
       AND d.last_active >= NOW() - INTERVAL '5 minutes'
       AND d.location IS NOT NULL
       AND ST_DWithin(d.location, ST_MakePoint($1, $2)::geography, $3)
-      AND (
-        ($4::text IN ('ONE_WAY', 'ROUND_TRIP') AND rp.plan_name IN ('Basic', 'Elite', 'Premium'))
-        OR 
-        ($4::text IN ('OUTSTATION_ONE_WAY', 'OUTSTATION_ROUND_TRIP') AND rp.plan_name IN ('Elite', 'Premium'))
-        OR 
-        $4::text IS NULL
-      )
     ORDER BY distance_meters ASC;
     `;
-    const { rows } = await query(sqlQuery, [lng, lat, radiusMeters, rideType || null]);
+    const { rows } = await query(sqlQuery, [lng, lat, radiusMeters, minRequiredBalance]);
     if (rows.length > 0) {
       logger.info(`PostGIS found ${rows.length} drivers. Closest: ${rows[0].id} at ${rows[0].distance_meters}m, Farthest: ${rows[rows.length - 1].id} at ${rows[rows.length - 1].distance_meters}m`);
     } else {

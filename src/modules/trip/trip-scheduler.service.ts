@@ -2,6 +2,7 @@ import { query } from '../../shared/database';
 import { logger } from '../../shared/logger';
 import { NotificationService } from '../notifications/notification.service';
 import { DriverRepository } from '../drivers/driver.repository';
+import { RideWalletRepository } from '../ride-wallet/ride-wallet.repository';
 
 export const TripSchedulerService = {
   /**
@@ -236,34 +237,25 @@ export const TripSchedulerService = {
 
       if (result.rows.length === 0) return;
 
-      // Fetch UNIQUE fcm_tokens for drivers with active status and subscription (Online & Offline)
-      // Allow daily plans but filter by ride type
+      const walletConfig = await RideWalletRepository.getConfig();
+      const minRequiredBalance = Math.max(Number(walletConfig.min_required_balance ?? 1), 0.01);
+
+      // Fetch UNIQUE fcm_tokens for active drivers with sufficient Ride Wallet balance (no subscription tier gating)
       const eligibleDrivers = await query(
-        `SELECT DISTINCT d.fcm_token, rp.plan_name 
+        `SELECT DISTINCT d.fcm_token
          FROM drivers d
-         JOIN driver_subscriptions ds ON d.id = ds.driver_id
-         JOIN recharge_plans rp ON ds.plan_id = rp.id
+         JOIN driver_ride_wallets drw ON d.id = drw.driver_id
          WHERE d.status = 'active'
-           AND d.onboarding_status IN ('SUBSCRIPTION_ACTIVE', 'ACTIVE')
-           AND ds.status = 'active'
-           AND ds.expiry_date >= NOW()
-           AND d.fcm_token IS NOT NULL`
+           AND d.onboarding_status IN ('ACTIVE', 'ONBOARDING_COMPLETED', 'DOCUMENTS_APPROVED', 'DOCUMENTS_VERIFIED', 'SUBSCRIPTION_ACTIVE')
+           AND drw.available_balance > 0
+           AND drw.available_balance >= $1
+           AND d.fcm_token IS NOT NULL`,
+        [minRequiredBalance]
       );
 
       for (const trip of result.rows) {
         let broadcastSuccess = false;
-        
-        const allowedDrivers = eligibleDrivers.rows.filter((driver) => {
-          const plan = driver.plan_name;
-          const rType = trip.ride_type;
-          
-          if (['ONE_WAY', 'ROUND_TRIP'].includes(rType)) {
-            return ['Basic', 'Elite', 'Premium'].includes(plan);
-          } else if (['OUTSTATION_ONE_WAY', 'OUTSTATION_ROUND_TRIP'].includes(rType)) {
-            return ['Elite', 'Premium'].includes(plan);
-          }
-          return true;
-        });
+        const allowedDrivers = eligibleDrivers.rows;
 
         for (const driver of allowedDrivers) {
           const messageId = await NotificationService.sendNotification(
@@ -308,35 +300,28 @@ export const TripSchedulerService = {
    */
   async broadcastNewScheduledRide(trip: any, io?: any) {
     try {
-      // Fetch UNIQUE fcm_tokens for drivers with active status and subscription
+      const walletConfig = await RideWalletRepository.getConfig();
+      const minRequiredBalance = Math.max(Number(walletConfig.min_required_balance ?? 1), 0.01);
+
+      // Fetch UNIQUE fcm_tokens for active drivers with sufficient Ride Wallet balance (no subscription tier gating)
       const eligibleDrivers = await query(
-        `SELECT DISTINCT d.fcm_token, d.id as driver_id, rp.plan_name
+        `SELECT DISTINCT d.fcm_token, d.id as driver_id
          FROM drivers d
-         JOIN driver_subscriptions ds ON d.id = ds.driver_id
-         JOIN recharge_plans rp ON ds.plan_id = rp.id
+         JOIN driver_ride_wallets drw ON d.id = drw.driver_id
          WHERE d.status = 'active'
-           AND d.onboarding_status IN ('SUBSCRIPTION_ACTIVE', 'ACTIVE')
-           AND ds.status = 'active'
-           AND ds.expiry_date >= NOW()
-           AND d.fcm_token IS NOT NULL`
+           AND d.onboarding_status IN ('ACTIVE', 'ONBOARDING_COMPLETED', 'DOCUMENTS_APPROVED', 'DOCUMENTS_VERIFIED', 'SUBSCRIPTION_ACTIVE')
+           AND drw.available_balance > 0
+           AND drw.available_balance >= $1
+           AND d.fcm_token IS NOT NULL`,
+        [minRequiredBalance]
       );
 
       const startTimeStr =
         trip.scheduled_start_time instanceof Date
           ? trip.scheduled_start_time.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })
           : String(trip.scheduled_start_time || '');
-          
-      const allowedDrivers = eligibleDrivers.rows.filter((driver) => {
-        const plan = driver.plan_name;
-        const rType = trip.ride_type;
-        
-        if (['ONE_WAY', 'ROUND_TRIP'].includes(rType)) {
-          return ['Basic', 'Elite', 'Premium'].includes(plan);
-        } else if (['OUTSTATION_ONE_WAY', 'OUTSTATION_ROUND_TRIP'].includes(rType)) {
-          return ['Elite', 'Premium'].includes(plan);
-        }
-        return true;
-      });
+
+      const allowedDrivers = eligibleDrivers.rows;
 
       for (const driver of allowedDrivers) {
         await NotificationService.sendNotification(
