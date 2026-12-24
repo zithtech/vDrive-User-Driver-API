@@ -19,6 +19,12 @@ export enum TripSocketEvent {
   RETURN_STARTED = 'RETURN_STARTED',
   RETURN_REACHED = 'RETURN_REACHED',
 
+  // Time-based pricing (sent after the change is saved; clients re-fetch GET /trips/:id/fare on reconnect)
+  RIDE_FARE_UPDATED = 'RIDE_FARE_UPDATED',
+  DAY_HALT_STARTED = 'DAY_HALT_STARTED',
+  DAY_HALT_RESUMED = 'DAY_HALT_RESUMED',
+  RIDE_FARE_FINALIZED = 'RIDE_FARE_FINALIZED',
+
   //Driver
   DRIVER_LOCATION = 'DRIVER_LOCATION',
   DRIVER_AVAILABLE = 'DRIVER_AVAILABLE',
@@ -46,4 +52,6 @@ export interface TripEventPayload {
   message?: string;
   timestamp?: string;
   passengerName?: string;
+  /** Time-based pricing: current or final fare view (see TripFareService.view). */
+  fare?: any;
 }

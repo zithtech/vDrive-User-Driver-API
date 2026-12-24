@@ -152,6 +152,20 @@ export class DriverDocumentsService {
       mandatoryTypes.includes(d.document_type as DocumentType)
     );
 
+    const currentDriver = await DriverRepository.findById(driverId);
+    const currentOnboarding = String(currentDriver?.onboarding_status || '').toUpperCase();
+    const preKycStatuses = new Set([
+      '',
+      'PENDING',
+      'PHONE_VERIFIED',
+      'PROFILE_COMPLETED',
+      'ADDRESS_COMPLETED',
+      'DOCS_UPLOADING',
+      'DOCS_SUBMITTED',
+      'DOCS_REJECTED',
+    ]);
+    const completedStatuses = new Set(['ONBOARDING_COMPLETED', 'SUBSCRIPTION_ACTIVE', 'ACTIVE']);
+
     let overallStatus = 'pending';
     let onboardingStatusUpdate = null;
 
@@ -162,10 +176,15 @@ export class DriverDocumentsService {
 
     if (allVerified) {
       overallStatus = 'verified';
-      onboardingStatusUpdate = DriverOnboardingStatus.DOCUMENTS_APPROVED;
+      // Only transition to DOCUMENTS_APPROVED when driver has not yet moved past Document Review
+      if (preKycStatuses.has(currentOnboarding)) {
+        onboardingStatusUpdate = DriverOnboardingStatus.DOCUMENTS_APPROVED;
+      }
     } else if (anyRejected) {
       overallStatus = 'rejected';
-      onboardingStatusUpdate = DriverOnboardingStatus.DOCS_REJECTED;
+      if (!completedStatuses.has(currentOnboarding)) {
+        onboardingStatusUpdate = DriverOnboardingStatus.DOCS_REJECTED;
+      }
     }
 
     const kycData = {
@@ -216,7 +235,7 @@ export class DriverDocumentsService {
       `Driver ${driverId} KYC status synced to ${overallStatus} and onboarding status to ${onboardingStatusUpdate || 'unchanged'}`
     );
 
-    // Send Notification on approval or rejection
+    // Send Notification on approval or rejection (final welcome email is sent after Driving Test completion)
     if (onboardingStatusUpdate) {
       try {
         const driver = await DriverRepository.findById(driverId);
@@ -234,13 +253,6 @@ export class DriverDocumentsService {
         }
       } catch (err: any) {
         logger.error(`Failed to send status update notification: ${err.message}`);
-      }
-
-      // Send Driver Welcome Email if all verifications are approved
-      if (onboardingStatusUpdate === DriverOnboardingStatus.DOCUMENTS_APPROVED) {
-        EmailService.sendDriverWelcomeEmailIfVerified(driverId).catch((err: any) =>
-          logger.error(`Failed to trigger welcome email in syncKYCStatus: ${err.message}`)
-        );
       }
     }
   }

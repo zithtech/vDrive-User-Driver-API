@@ -79,14 +79,77 @@ export const initAdminEventSubscriber = (io: Server): void => {
 const dispatchToUser = async (io: Server, event: string, data: any): Promise<void> => {
   switch (event) {
     case 'ACCOUNT_STATUS_UPDATE': {
-      const { driverId, status, kyc_status, reason } = data || {};
+      const { driverId, status, onboarding_status, kyc_status, reason } = data || {};
       if (driverId) {
         io.to(`driver_${driverId}`).emit('ACCOUNT_STATUS_UPDATE', {
           status,
+          onboarding_status,
           kyc_status,
           reason,
           timestamp: new Date().toISOString(),
         });
+      }
+      break;
+    }
+
+    case 'DRIVER_ONBOARDING_STATUS_CHANGED': {
+      const { driverId, decision, onboarding_status, account_status, sessionId, finalScore } = data || {};
+      if (driverId) {
+        io.to(`driver_${driverId}`).emit('DRIVER_ONBOARDING_STATUS_CHANGED', {
+          decision,
+          onboarding_status,
+          account_status,
+          sessionId,
+          finalScore,
+          timestamp: new Date().toISOString(),
+        });
+
+        if (decision === 'APPROVED') {
+          io.to(`driver_${driverId}`).emit('ACCOUNT_STATUS_UPDATE', {
+            status: account_status || 'active',
+            onboarding_status: onboarding_status || 'ONBOARDING_COMPLETED',
+            kyc_status: 'VERIFIED',
+            reason: 'Driving Test Approved',
+            timestamp: new Date().toISOString(),
+          });
+          try {
+            const { NotificationService } = require('../modules/notifications/notification.service');
+            await NotificationService.sendNotificationToDriver(
+              driverId,
+              'Congratulations! Account Activated',
+              'All verification stages including your driving test are approved. You can now go online and start earning.',
+              {
+                type: 'ACCOUNT_APPROVED',
+                onboarding_status: onboarding_status || 'ONBOARDING_COMPLETED',
+                sessionId,
+              }
+            );
+          } catch (err: any) {
+            logger.error(`[bus] Failed activation push for ${driverId}: ${err?.message}`);
+          }
+          try {
+            const { EmailService } = require('../modules/email/email.service');
+            await EmailService.sendDriverWelcomeEmailIfVerified(driverId);
+          } catch (err: any) {
+            logger.error(`[bus] Failed welcome email for ${driverId}: ${err?.message}`);
+          }
+        } else if (decision === 'RETEST_REQUESTED') {
+          try {
+            const { NotificationService } = require('../modules/notifications/notification.service');
+            await NotificationService.sendNotificationToDriver(
+              driverId,
+              'Driving Test Retest Required',
+              'Your driving assessment needs a retest. Open the app to retry and complete your verification.',
+              {
+                type: 'DRIVING_TEST_RETEST_REQUIRED',
+                onboarding_status: onboarding_status || 'DRIVING_TEST_RETEST_REQUIRED',
+                sessionId,
+              }
+            );
+          } catch (err: any) {
+            logger.error(`[bus] Failed retest push for ${driverId}: ${err?.message}`);
+          }
+        }
       }
       break;
     }

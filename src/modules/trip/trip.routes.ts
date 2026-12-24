@@ -115,6 +115,11 @@ router.post(
   validateParams(TripValidation.idValidation),
   TripController.toggleDayHalt
 );
+// Time-based pricing (driver-only actions; idempotent; send an Idempotency-Key header to be safe on retries)
+router.post('/:id/day-halt', authMiddleware, validateParams(TripValidation.idValidation), TripController.startDayHalt);
+router.post('/:id/resume', authMiddleware, validateParams(TripValidation.idValidation), TripController.resumeDayHalt);
+// Current running fare or locked final fare, for the trip's driver or customer (re-fetch after reconnecting)
+router.get('/:id/fare', authMiddleware, validateParams(TripValidation.idValidation), TripController.getTripFare);
 router.post(
   '/:id/complete',
   validateParams(TripValidation.idValidation),

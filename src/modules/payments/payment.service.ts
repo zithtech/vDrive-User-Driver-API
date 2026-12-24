@@ -4,6 +4,13 @@ import { PaymentRepository } from '../payments/payment.repository';
 import { IRazorpayOrderResponse, IVerifyPaymentRequest } from '../payments/payment.model';
 import { logger } from '../../shared/logger';
 
+/**
+ * Simulated UPI success (client `mock_simulate`, or a locally generated fallback order when Razorpay
+ * order creation failed) never marks a trip paid in production unless explicitly enabled.
+ */
+const simulationAllowed = () =>
+  process.env.PAYMENTS_ALLOW_SIMULATION === 'true' || (process.env.NODE_ENV || 'development') !== 'production';
+
 const razorpay = new Razorpay({
   key_id: process.env.RAZORPAY_KEY_ID as string,
   key_secret: process.env.RAZORPAY_KEY_SECRET as string,
@@ -308,8 +315,30 @@ export const PaymentService = {
 
       // 2. Allow simulated success in sandbox/test if requested or fallback test order
       if (!isPaid && (mock_simulate || order_id.startsWith('order_upi_'))) {
-        isPaid = true;
-        paymentId = `pay_sim_${Date.now()}`;
+        if (simulationAllowed()) {
+          isPaid = true;
+          paymentId = `pay_sim_${Date.now()}`;
+        } else {
+          logger.warn(`⚠️ Simulated UPI success refused in production (order ${order_id}, trip ${trip_id || '-'})`);
+        }
+      }
+
+      // 3. Time-based trips: the captured amount must cover the server fare; the app's amount is ignored
+      if (isPaid && trip_id) {
+        const { TripFareRepository } = require('../trip-pricing/tripFare.repository');
+        const trip = await TripFareRepository.findTrip(trip_id).catch(() => null);
+        if (trip?.pricing_model === 'time_based') {
+          const due = Number(trip.total_fare ?? 0);
+          if (paymentId?.startsWith('pay_sim_')) paidAmount = due;
+          if (Math.round(paidAmount * 100) < Math.round(due * 100)) {
+            logger.warn(`⚠️ UPI payment ₹${paidAmount} is less than trip ${trip_id} fare ₹${due}; not marking paid`);
+            return {
+              success: false,
+              status: 'PENDING',
+              message: `Received ₹${paidAmount.toFixed(2)} but the fare is ₹${due.toFixed(2)}. Please contact support.`,
+            };
+          }
+        }
       }
 
       if (isPaid) {

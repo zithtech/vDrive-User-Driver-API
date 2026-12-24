@@ -35,7 +35,7 @@ async function testSosFlow() {
 
     // 4. Resolve SOS
     logger.info(`\n3. Resolving SOS ID: ${sosEvent.id}`);
-    await SosService.resolveSos(sosEvent.id);
+    await SosService.resolveSos(sosEvent.id, { type: 'driver', id: DRIVER_ID });
     logger.info('SOS resolved successfully.');
 
     logger.info('\n✅ SOS Flow Test completed successfully!');

@@ -4,6 +4,8 @@ import { successResponse } from '../../shared/errorHandler';
 import { Trip } from './trip.model';
 import { logger } from '../../shared/logger';
 import { cleanUndefined } from '../../utilities/helper';
+import { TripFareService } from '../trip-pricing/tripFare.service';
+import { TripRepository } from './trip.repository';
 import { notifyAdmin } from '../../shared/eventBus';
 import { DriverNotifications, UserNotifications } from '../notifications';
 import { UserRepository } from '../users/user.repository';
@@ -174,11 +176,14 @@ export const TripController = {
         vehicle_name: req.body.vehicle_name,
       };
 
-      const updateData = cleanUndefined(updateTripData);
+      let updateData = cleanUndefined(updateTripData);
 
       if (!Object.keys(updateData).length) {
         throw { statusCode: 400, message: 'At least one field must be provided to update' };
       }
+
+      // Time-based trips: the server owns the fare and the halt/complete steps
+      updateData = TripFareService.sanitizeGenericUpdate(await TripRepository.findById(id as string), updateData);
 
       const updatedTrip = await TripService.updateTrip(id as string, updateData);
 
@@ -432,6 +437,40 @@ export const TripController = {
       return successResponse(res, 200, 'Driver reached original pickup successfully', trip);
     } catch (err: any) {
       logger.error(`returnReachedTrip error: ${err.message}`);
+      next(err);
+    }
+  },
+
+  // ── Time-based pricing: day halt, resume and fare (authenticated, ownership checked) ──
+
+  async startDayHalt(req: Request, res: Response, next: NextFunction) {
+    try {
+      const key = (req.headers['idempotency-key'] as string) || req.body?.idempotency_key || null;
+      const { trip, halt } = await TripFareService.startHalt(req.params.id as string, (req as any).user, key);
+      notifyAdmin('TRIP_STATUS_UPDATE', { id: trip.trip_id, status: trip.trip_status });
+      return successResponse(res, 200, 'Day halt started', { trip, halt, fare: await TripFareService.view(trip.trip_id!) });
+    } catch (err: any) {
+      logger.error(`startDayHalt error: ${err.message}`);
+      next(err);
+    }
+  },
+
+  async resumeDayHalt(req: Request, res: Response, next: NextFunction) {
+    try {
+      const { trip, halt } = await TripFareService.resumeHalt(req.params.id as string, (req as any).user);
+      notifyAdmin('TRIP_STATUS_UPDATE', { id: trip.trip_id, status: trip.trip_status });
+      return successResponse(res, 200, 'Ride resumed', { trip, halt, fare: await TripFareService.view(trip.trip_id!) });
+    } catch (err: any) {
+      logger.error(`resumeDayHalt error: ${err.message}`);
+      next(err);
+    }
+  },
+
+  async getTripFare(req: Request, res: Response, next: NextFunction) {
+    try {
+      return successResponse(res, 200, 'Trip fare fetched', await TripFareService.view(req.params.id as string, (req as any).user));
+    } catch (err: any) {
+      logger.error(`getTripFare error: ${err.message}`);
       next(err);
     }
   },
@@ -736,7 +775,10 @@ export const TripController = {
         message: 'Trip status updated successfully',
         trip,
       });
-    } catch (error) {
+    } catch (error: any) {
+      if (error?.statusCode) {
+        return res.status(error.statusCode).json({ success: false, message: error.message, code: error.code });
+      }
       return res.status(500).json({ success: false, message: 'Could not update trip' });
     }
   },

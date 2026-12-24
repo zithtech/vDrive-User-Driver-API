@@ -86,6 +86,8 @@ export const PricingController = {
         from_area: value.from_area || null,
         to_district: value.to_district || null,
         to_area: value.to_area || null,
+        ...(value.pickup_lat != null && { pickup_lat: value.pickup_lat, pickup_lng: value.pickup_lng }),
+        ...(value.drop_lat != null && { drop_lat: value.drop_lat, drop_lng: value.drop_lng }),
       };
 
       const data = await callAdminCalculator(calcPayload, req.headers.authorization);

@@ -1,6 +1,23 @@
 import { Request, Response } from 'express';
+import { TripFareRepository } from '../trip-pricing/tripFare.repository';
 import { PaymentService } from '../payments/payment.service';
 import { logger } from '../../shared/logger';
+
+/**
+ * Time-based trips: the amount charged is the trip's server-calculated fare, never the amount the
+ * app sends (which is kept only for logging). Legacy trips and requests without a trip keep using the
+ * app amount, as before.
+ */
+async function serverAmountFor(tripId: unknown, appAmount: number): Promise<number> {
+  if (!tripId || typeof tripId !== 'string') return appAmount;
+  const trip = await TripFareRepository.findTrip(tripId).catch(() => null);
+  if (!trip || trip.pricing_model !== 'time_based') return appAmount;
+  const server = Number(trip.total_fare ?? 0);
+  if (Math.abs(server - appAmount) >= 0.01) {
+    logger.warn(`⚠️ Payment amount ₹${appAmount} from app differs from trip ${tripId} fare ₹${server}; charging server fare`);
+  }
+  return server;
+}
 
 export const PaymentController = {
   async createOrder(req: Request, res: Response): Promise<Response> {
@@ -57,7 +74,8 @@ export const PaymentController = {
   },
 
   async createRideOrder(req: Request, res: Response): Promise<Response> {
-    const { amount } = req.body;
+    const { trip_id } = req.body;
+    const amount = await serverAmountFor(trip_id, Number(req.body.amount));
 
     if (!amount || isNaN(amount)) {
       return res.status(400).json({ message: 'Valid amount is required.' });
@@ -77,7 +95,8 @@ export const PaymentController = {
   },
 
   async createUPIOrder(req: Request, res: Response): Promise<Response> {
-    const { amount, trip_id, user_id, app } = req.body;
+    const { trip_id, user_id, app } = req.body;
+    const amount = await serverAmountFor(trip_id, Number(req.body.amount));
 
     if (!amount || isNaN(Number(amount)) || Number(amount) <= 0) {
       return res.status(400).json({ success: false, message: 'Valid amount is required.' });

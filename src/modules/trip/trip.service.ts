@@ -1,3 +1,6 @@
+import { TimeBasedPricingClient, paiseToRupees, type EstimateTripInput } from '../pricing/timeBasedPricing.client';
+import { applyTripStatus } from '../drivers/driverRideState';
+import { TripFareService } from '../trip-pricing/tripFare.service';
 import { Server } from 'socket.io';
 import { Trip } from './trip.model';
 import { TripRepository } from './trip.repository';
@@ -75,6 +78,8 @@ async function publishAdminTripUpdate(tripId: string, status: string, driverId?:
   } catch (err) {
     logger.error('Redis admin trip update error:', err);
   }
+  // Live map: driver is now AVAILABLE / ARRIVING_PICKUP / ON_RIDE (never throws)
+  await applyTripStatus(tripId, status, driverId);
 }
 
 export const TripService = {
@@ -130,6 +135,21 @@ export const TripService = {
     // Generate a 4-digit OTP
     // data.otp = Math.floor(1000 + Math.random() * 9000).toString();
 
+    // Time-based pricing: when a version is live, the fare comes from the server estimate and the
+    // amounts the app sent are ignored. Null means the old pricing is live (app-sent fare, as before).
+    const estimate = await TimeBasedPricingClient.estimate(data as EstimateTripInput);
+    if (estimate) {
+      const serverFare = paiseToRupees(estimate.total_with_tax_paise);
+      if (data.base_fare != null && Math.abs(Number(data.base_fare) + Number(data.driver_allowance ?? 0) - serverFare) >= 1) {
+        logger.warn(
+          `⚠️ App fare ₹${data.base_fare}+${data.driver_allowance ?? 0} differs from server estimate ₹${serverFare} (v${estimate.pricing_version}); using server estimate`
+        );
+      }
+      data.base_fare = serverFare;
+      data.driver_allowance = 0;
+      data.waiting_charges = 0;
+    }
+
     // First calculate full fare BEFORE discount
     const baseFare = data.base_fare!;
     const allowance = data.driver_allowance ?? 0;
@@ -169,7 +189,7 @@ export const TripService = {
       }
     }
 
-    const trip = await TripRepository.createTrip(data);
+    const trip = await TripRepository.createTrip(data, estimate);
     if (!trip) {
       throw { statusCode: 500, message: 'Trip creation failed' };
     }
@@ -193,6 +213,11 @@ export const TripService = {
           pickup_address: trip.pickup_address,
           drop_address: trip.drop_address,
           ride_type: trip.ride_type,
+          pricing_model: estimate ? 'time_based' : 'legacy',
+          ...(estimate && {
+            pricing_version: estimate.pricing_version,
+            estimated_total_fare_paise: estimate.total_with_tax_paise,
+          }),
         },
       });
     }
@@ -427,6 +452,12 @@ export const TripService = {
         },
       });
     }
+
+    // Time-based pricing: lock the estimated pickup allowance from where the driver is now.
+    // Never blocks the accept; if routing fails it is retried on arrival.
+    await TripFareService.lockPickupAllowance(tripId, { lat: driver.current_lat, lng: driver.current_lng }).catch((e: any) =>
+      logger.error(`Pickup allowance lock failed for trip ${tripId}: ${e?.message || e}`)
+    );
 
     const updatedTrip = await TripRepository.findById(tripId);
 
@@ -676,6 +707,7 @@ export const TripService = {
 
   async updateTripStatus(io: Server, tripId: string, tripStatus: string) {
     const previousSnapshot = await TripRepository.findById(tripId);
+    TripFareService.sanitizeGenericUpdate(previousSnapshot, { trip_status: tripStatus });
     const trip = await TripRepository.updateTripStatus(tripId, tripStatus);
     if (!trip) {
       throw new Error('Trip not found');
@@ -1164,15 +1196,29 @@ export const TripService = {
       return trip;
     }
 
-    await this.updateTrip(tripId, {
-      trip_status: TripStatus.COMPLETED,
-      ended_at: new Date(),
-      distance_km: distance_km ?? trip.distance_km,
-      trip_duration_minutes: trip_duration_minutes !== undefined ? Math.round(trip_duration_minutes) : trip.trip_duration_minutes,
-      payment_status: 'PAID' as any, // Simplified
-      ...(user_rating !== undefined && { user_rating }),
-      ...(user_feedback !== undefined && { user_feedback }),
-    });
+    if (TripFareService.isTimeBased(trip)) {
+      // Final fare from server timestamps, locked once (rejects while a day halt is open).
+      // Ride time comes from the server, not the app; the app's distance is kept for information.
+      const finalized = await TripFareService.finalize(tripId);
+      Object.assign(trip, finalized);
+      await this.updateTrip(tripId, {
+        trip_status: TripStatus.COMPLETED,
+        distance_km: distance_km ?? trip.distance_km,
+        payment_status: 'PAID' as any, // Simplified (unchanged): payment verification is a separate step
+        ...(user_rating !== undefined && { user_rating }),
+        ...(user_feedback !== undefined && { user_feedback }),
+      });
+    } else {
+      await this.updateTrip(tripId, {
+        trip_status: TripStatus.COMPLETED,
+        ended_at: new Date(),
+        distance_km: distance_km ?? trip.distance_km,
+        trip_duration_minutes: trip_duration_minutes !== undefined ? Math.round(trip_duration_minutes) : trip.trip_duration_minutes,
+        payment_status: 'PAID' as any, // Simplified
+        ...(user_rating !== undefined && { user_rating }),
+        ...(user_feedback !== undefined && { user_feedback }),
+      });
+    }
 
     const driverId = trip.driver_id;
     const userId = trip.user_id;
@@ -1356,6 +1402,9 @@ export const TripService = {
     await this.updateTrip(tripId, {
       trip_status: TripStatus.ARRIVED,
     });
+    await TripFareService.markArrived(tripId).catch((e: any) =>
+      logger.error(`Arrival pricing update failed for trip ${tripId}: ${e?.message || e}`)
+    );
 
     const driver = trip.driver_id ? await DriverRepository.findById(trip.driver_id) : null;
     // Notify User
@@ -1402,6 +1451,10 @@ export const TripService = {
     const trip = await TripRepository.findById(tripId);
     if (!trip) throw { statusCode: 404, message: 'Trip not found' };
 
+    if (TripFareService.isTimeBased(trip) && trip.trip_status === TripStatus.DAY_HALT) {
+      throw { statusCode: 409, code: 'DAY_HALT_ACTIVE', message: 'Resume the ride first (a day halt is active)' };
+    }
+
     const isRoundOrOutstation = trip.ride_type === RideType.ROUND_TRIP || trip.ride_type === RideType.OUTSTATION_ROUND_TRIP || trip.ride_type === RideType.OUTSTATION_ONE_WAY;
     const newStatus = isRoundOrOutstation ? TripStatus.WAITING : TripStatus.DESTINATION_REACHED;
 
@@ -1413,6 +1466,12 @@ export const TripService = {
     }
 
     await this.updateTrip(tripId, updateData);
+
+    // Time-based one-way trips end here: stop the timer and lock the final fare now, so the payment
+    // screen shows the real amount. (Round/outstation trips keep the timer running while waiting.)
+    if (!isRoundOrOutstation && TripFareService.isTimeBased(trip)) {
+      await TripFareService.finalize(tripId);
+    }
 
     const driver = trip.driver_id ? await DriverRepository.findById(trip.driver_id) : null;
     // Notify User
@@ -1459,6 +1518,13 @@ export const TripService = {
     const trip = await TripRepository.findById(tripId);
     if (!trip) throw { statusCode: 404, message: 'Trip not found' };
 
+    // Time-based trips: day halt from any running status, recorded and charged per event
+    if (TripFareService.isTimeBased(trip)) {
+      const { trip: halted } = await TripFareService.startHalt(tripId);
+      await publishAdminTripUpdate(tripId, halted.trip_status, halted.driver_id);
+      return halted;
+    }
+
     if (trip.ride_type !== RideType.OUTSTATION_ONE_WAY && trip.ride_type !== RideType.OUTSTATION_ROUND_TRIP) {
       throw { statusCode: 400, message: 'Day halt is only available for outstation trips.' };
     }
@@ -1490,6 +1556,12 @@ export const TripService = {
     const trip = await TripRepository.findById(tripId);
     if (!trip) throw { statusCode: 404, message: 'Trip not found' };
 
+    if (TripFareService.isTimeBased(trip)) {
+      const { trip: resumed } = await TripFareService.resumeHalt(tripId);
+      await publishAdminTripUpdate(tripId, resumed.trip_status, resumed.driver_id);
+      return resumed;
+    }
+
     if (trip.ride_type !== RideType.OUTSTATION_ONE_WAY && trip.ride_type !== RideType.OUTSTATION_ROUND_TRIP) {
       throw { statusCode: 400, message: 'Resume is only available for outstation trips.' };
     }
@@ -1520,6 +1592,10 @@ export const TripService = {
     const trip = await TripRepository.findById(tripId);
     if (!trip) throw { statusCode: 404, message: 'Trip not found' };
 
+    if (TripFareService.isTimeBased(trip) && trip.trip_status === TripStatus.DAY_HALT) {
+      throw { statusCode: 409, code: 'DAY_HALT_ACTIVE', message: 'Resume the ride first (a day halt is active)' };
+    }
+
     await this.updateTrip(tripId, {
       trip_status: TripStatus.WAITING,
       wait_started_at: new Date(),
@@ -1544,6 +1620,10 @@ export const TripService = {
   async returnStartTrip(tripId: string) {
     const trip = await TripRepository.findById(tripId);
     if (!trip) throw { statusCode: 404, message: 'Trip not found' };
+
+    if (TripFareService.isTimeBased(trip) && trip.trip_status === TripStatus.DAY_HALT) {
+      throw { statusCode: 409, code: 'DAY_HALT_ACTIVE', message: 'Resume the ride first (a day halt is active)' };
+    }
 
     await this.updateTrip(tripId, {
       trip_status: TripStatus.RETURN_STARTED,
@@ -1570,9 +1650,17 @@ export const TripService = {
     const trip = await TripRepository.findById(tripId);
     if (!trip) throw { statusCode: 404, message: 'Trip not found' };
 
+    if (TripFareService.isTimeBased(trip) && trip.trip_status === TripStatus.DAY_HALT) {
+      throw { statusCode: 409, code: 'DAY_HALT_ACTIVE', message: 'Resume the ride first (a day halt is active)' };
+    }
+
     await this.updateTrip(tripId, {
       trip_status: TripStatus.RETURN_REACHED,
     });
+    // Time-based round trips end when the driver is back: stop the timer and lock the final fare
+    if (TripFareService.isTimeBased(trip)) {
+      await TripFareService.finalize(tripId);
+    }
 
     const updatedTrip = await TripRepository.findById(tripId);
 

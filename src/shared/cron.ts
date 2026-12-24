@@ -151,6 +151,22 @@ export const initCronJobs = () => {
     }
   });
 
+  // Driver ride-state reconcile (admin live map): every 30s.
+  // Fixes AVAILABLE / ARRIVING_PICKUP / ON_RIDE drift from trip status writes that bypass the event hook.
+  cron.schedule('*/30 * * * * *', async () => {
+    const lockKey = 'driver_ride_state_reconcile';
+    const hasLock = await acquireLock(lockKey, 25);
+    if (!hasLock) return;
+    try {
+      const { reconcileRideStates } = require('../modules/drivers/driverRideState');
+      await reconcileRideStates();
+    } catch (error) {
+      logger.error('Error in driver ride-state reconcile:', error);
+    } finally {
+      await releaseLock(lockKey);
+    }
+  });
+
   // Stale Driver Cleanup: Every minute
   cron.schedule('* * * * *', async () => {
     const lockKey = 'stale_driver_cleanup_job';

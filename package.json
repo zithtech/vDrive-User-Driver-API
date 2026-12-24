@@ -73,6 +73,7 @@
     "test": "jest --coverage",
     "test:auth": "jest __tests__ --testNamePattern=\"Auth\"",
     "dev": "ts-node-dev --respawn --transpile-only --ignore-watch logs --ignore-watch app.log src/server.ts",
+    "simulate:live": "ts-node --transpile-only src/scripts/simulate-live-drivers.ts",
     "migrate": "node-pg-migrate",
     "build": "tsc",
     "start": "node dist/server.js",

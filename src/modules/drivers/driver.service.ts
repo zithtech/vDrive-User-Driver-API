@@ -274,7 +274,7 @@ export const DriverService = {
         [driverId]
       );
 
-      // 2. Activate driver account
+      // 2. Mark Stage 1 (Documents) approved while keeping driver in pending_verification until Video KYC & Driving Test finish
       const kycData = JSON.stringify({
         overallStatus: 'verified',
         verifiedAt: new Date().toISOString(),
@@ -282,34 +282,37 @@ export const DriverService = {
 
       await query(
         `UPDATE drivers 
-         SET status = 'active', 
-             onboarding_status = $3, 
-             kyc = $1,
+         SET status = CASE 
+               WHEN onboarding_status IN ('ONBOARDING_COMPLETED', 'SUBSCRIPTION_ACTIVE', 'ACTIVE') THEN status
+               ELSE 'pending_verification'
+             END,
+             onboarding_status = CASE 
+               WHEN onboarding_status IS NULL OR onboarding_status IN ('PENDING', 'PHONE_VERIFIED', 'PROFILE_COMPLETED', 'ADDRESS_COMPLETED', 'DOCS_UPLOADING', 'DOCS_SUBMITTED', 'DOCS_REJECTED')
+                 THEN $3
+               ELSE onboarding_status
+             END,
+             documents_submitted = true,
+             kyc = COALESCE(kyc, '{}'::jsonb) || $1::jsonb,
              updated_at = NOW() 
          WHERE id = $2`,
         [kycData, driverId, DriverOnboardingStatus.DOCUMENTS_APPROVED]
       );
 
-      logger.info(`Driver ${driverId} manually verified and activated`);
+      logger.info(`Driver ${driverId} documents verified (awaiting Video KYC & Driving Test)`);
 
       // 3. Send Push Notification
       if (driver.fcm_token) {
         notificationService
           .sendPushNotification(driver.fcm_token, {
-            title: 'Account Approved!',
-            body: 'Your documents have been verified. You can now go online and start earning.',
+            title: 'Documents Verified!',
+            body: 'Your documents are approved. Complete Video KYC and Driving Assessment to activate your account.',
             data: {
-              type: 'ACCOUNT_APPROVED',
+              type: 'DOCUMENTS_APPROVED',
               onboarding_status: DriverOnboardingStatus.DOCUMENTS_APPROVED,
             },
           })
           .catch((err) => logger.error(`Failed to send approval notification: ${err.message}`));
       }
-
-      // 4. Send Welcome Email to Driver
-      EmailService.sendDriverWelcomeEmailIfVerified(driverId).catch((err) =>
-        logger.error(`Failed to trigger welcome email in verifyDriverDocuments: ${err.message}`)
-      );
 
       return true;
     } catch (error: any) {

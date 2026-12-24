@@ -5,7 +5,7 @@ import { TripService } from '../modules/trip/trip.service';
 import { DriverService } from '../modules/drivers/driver.service';
 import { notificationService } from '../services/notificationService';
 import { TripSocketEvent, TripEventPayload } from './socket.types';
-import { initAdminEventSubscriber, notifyAdmin } from '../shared/eventBus';
+import { initAdminEventSubscriber } from '../shared/eventBus';
 import registerChatSocket from './chat.socket';
 import registerSupportSocket from './support.socket';
 import registerKycSocket from './kyc.socket';
@@ -13,6 +13,7 @@ import jwt from 'jsonwebtoken';
 import config from '../config';
 import { createAdapter } from '@socket.io/redis-adapter';
 import { getRedisClient, getPubClient, getSubClient } from '../shared/redis';
+import { ingestDriverLocation, markLocationUnavailable, LocationResult } from './driverLocation';
 
 let io: Server;
 
@@ -46,6 +47,7 @@ export const initSocket = (server: HttpServer): Server => {
         socket.role = authRole;
         socket.driverId = authRole === 'DRIVER' ? authId : undefined;
         socket.userId = authRole === 'USER' ? authId : undefined;
+        socket.authVerified = false; // identity is client-claimed, not token-verified
         return next();
       }
       return next(new Error('Authentication error: No token provided'));
@@ -58,6 +60,8 @@ export const initSocket = (server: HttpServer): Server => {
       socket.role = roleUpper;
       socket.driverId = roleUpper === 'DRIVER' ? resolvedId : undefined;
       socket.userId = (roleUpper === 'USER' || roleUpper === 'CUSTOMER') ? resolvedId : undefined;
+      // Verified only when the id came from the token itself, not from handshake fields.
+      socket.authVerified = Boolean(decoded.id || decoded.userId || decoded.driverId);
       next();
     } catch (err) {
       // If verification failed but auth/query has driverId/userId, allow fallback
@@ -67,6 +71,7 @@ export const initSocket = (server: HttpServer): Server => {
         socket.role = fallbackRole;
         socket.driverId = fallbackRole === 'DRIVER' ? fallbackId : undefined;
         socket.userId = fallbackRole === 'USER' ? fallbackId : undefined;
+        socket.authVerified = false; // token invalid/expired; identity is client-claimed
         return next();
       }
       next(new Error('Authentication error: Invalid token'));
@@ -186,6 +191,11 @@ const handleRoomJoins = (socket: any): void => {
   socket.on('JOIN_DRIVER_ROOM', (driverId: any) => {
     if (!driverId) return;
     const cleanId = String(driverId);
+    // A token-verified socket is bound to its driver; it may not switch identity.
+    if (socket.authVerified && socket.driverId && socket.driverId !== cleanId) {
+      logger.warn(`Socket ${socket.id} (driver ${socket.driverId}) tried JOIN_DRIVER_ROOM as ${cleanId} — ignored`);
+      return;
+    }
     socket.driverId = cleanId;
     socket.join(`driver_${cleanId}`);
     socket.join(`kyc_${cleanId}`);
@@ -201,35 +211,19 @@ const handleRoomJoins = (socket: any): void => {
 };
 
 const handleDriverLocation = (socket: any): void => {
-  // 1. Generic driver location update (for online tracking)
-  socket.on(
-    'driver_location_update',
-    async (data: { driverId: string; lat: number; lng: number; address?: string }) => {
-      try {
-        const { getRedisClient } = require('../shared/redis');
-        const redis = getRedisClient();
-        const { driverId, lat, lng, address } = data;
+  const reply = (ack: unknown, result: LocationResult) => {
+    if (typeof ack === 'function') ack(result);
+  };
 
-        if (!driverId || lat === undefined || lng === undefined) return;
+  // 1. Generic driver location update (online tracking, foreground + background)
+  socket.on('driver_location_update', async (data: any, ack?: unknown) => {
+    reply(ack, await ingestDriverLocation(socket, data || {}, 'tracker'));
+  });
 
-        // ⚡ Update Redis GEO Index immediately (High performance)
-        // Note: Redis GEOADD expects (longitude, latitude)
-        await redis.geoadd('driver_locations', lng, lat, driverId);
-
-        // Store last updated timestamp and optional address
-        const timestamp = Date.now();
-        await redis.hset(`driver_info:${driverId}`, 'last_updated', timestamp);
-        if (address) {
-          await redis.hset(`driver_info:${driverId}`, 'address', address);
-        }
-
-        // 📢 Forward real-time location to the admin live-map (Redis pub/sub bus)
-        notifyAdmin('DRIVER_LOCATION_UPDATE', { driverId, lat, lng, address, timestamp });
-      } catch (error) {
-        logger.error('Error handling driver_location_update socket event:', error);
-      }
-    }
-  );
+  // 1b. Driver app reports GPS disabled / permission denied
+  socket.on('driver_location_unavailable', async (data: any, ack?: unknown) => {
+    reply(ack, await markLocationUnavailable(socket, data || {}));
+  });
 
   socket.on(
     'updateDriverLocation',
@@ -239,6 +233,9 @@ const handleDriverLocation = (socket: any): void => {
       longitude: number;
       heading?: number;
       eta?: number;
+      accuracy?: number;
+      speed?: number;
+      fixTimestamp?: number;
     }) => {
       // 1. Emit to Passenger (Unchanged)
       emitToRoom(`trip_${data.rideId}`, 'locationUpdate', {
@@ -248,26 +245,25 @@ const handleDriverLocation = (socket: any): void => {
         eta: data.eta,
       });
 
-      // 2. Sync to Admin Map via Redis
+      // 2. Sync to Admin Map via Redis (validated, ordered, identity-checked)
       try {
-        const { getRedisClient } = require('../shared/redis');
         const redis = getRedisClient();
-
         // Quickly lookup which driver is doing this trip
         const driverId = await redis.get(`trip_driver:${data.rideId}`);
         if (driverId) {
-          const timestamp = Date.now();
-          // Update the global map so the car moves on the Admin Dashboard
-          await redis.geoadd('driver_locations', data.longitude, data.latitude, driverId);
-          await redis.hset(`driver_info:${driverId}`, 'last_updated', timestamp);
-
-          // Broadcast to Admin live-map (Redis pub/sub bus)
-          notifyAdmin('DRIVER_LOCATION_UPDATE', {
+          await ingestDriverLocation(
+            socket,
+            {
+              lat: data.latitude,
+              lng: data.longitude,
+              heading: data.heading,
+              accuracy: data.accuracy,
+              speed: data.speed,
+              fixTimestamp: data.fixTimestamp,
+            },
+            'trip',
             driverId,
-            lat: data.latitude,
-            lng: data.longitude,
-            timestamp,
-          });
+          );
         }
       } catch (err) {
         logger.error(`Error updating driver location for trip ${data.rideId}:`, err);

@@ -34,6 +34,7 @@ import walletRoutes from '../modules/wallet/wallet.routes';
 import kycRoutes from '../modules/kyc/kyc.routes';
 import drivingTestRoutes from '../modules/driving-test/driving-test.routes';
 import { logger } from '../shared/logger';
+import { mainWalletAdminRouter } from '../modules/main-wallet-admin/mainWalletAdmin.routes';
 
 const router = Router();
 router.use((req, res, next) => { require('fs').appendFileSync('/tmp/vdrive-index-path.log', 'index.ts hit! path: ' + req.path + '\n'); next(); });
@@ -117,6 +118,7 @@ router.use(isAuthenticatedOrService);
 router.get('/recharge-plans', RideWalletController.getRechargePlans);
 router.use('/wallet', rideWalletRouter);
 router.use('/admin/ride-wallet', rideWalletAdminRouter);
+router.use('/admin/main-wallet', mainWalletAdminRouter);
 router.use('/invoices', emailRoutes);
 router.use('/subscriptions', subscriptionRoutes);
 router.use('/admin', adminRoutes);

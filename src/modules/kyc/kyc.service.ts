@@ -7,7 +7,6 @@ import { getIO } from '../../sockets/socket';
 import { KycRepository } from './kyc.repository';
 import { VideoKycSession, VideoKycStatus } from './kyc.model';
 import { NotificationService } from '../notifications/notification.service';
-import { EmailService } from '../email/email.service';
 
 export class KycService {
   private static ringTimers = new Map<string, NodeJS.Timeout>();
@@ -653,7 +652,8 @@ export class KycService {
       ended_at: new Date(),
     });
 
-    const driverOnboardingStatus = status === 'APPROVED' ? 'DOCUMENTS_VERIFIED' : 'DOCS_REJECTED';
+    // On Video KYC approval, advance driver to KYC_VERIFIED while keeping status pending_verification until Driving Test is approved
+    const driverOnboardingStatus = status === 'APPROVED' ? 'KYC_VERIFIED' : 'DOCS_REJECTED';
     const driverKycStatus = status === 'APPROVED' ? 'verified' : 'rejected';
 
     // Update driver in DB
@@ -661,15 +661,10 @@ export class KycService {
       `UPDATE drivers 
        SET onboarding_status = $1, 
            kyc_status = $2, 
-           status = $3,
+           status = 'pending_verification',
            updated_at = NOW() 
-       WHERE id = $4`,
-      [
-        driverOnboardingStatus,
-        driverKycStatus,
-        status === 'APPROVED' ? 'active' : 'pending',
-        session.driver_id,
-      ]
+       WHERE id = $3`,
+      [driverOnboardingStatus, driverKycStatus, session.driver_id]
     );
 
     // Real-time notification to driver app
@@ -678,6 +673,7 @@ export class KycService {
       const verdictPayload = {
         sessionId: session.session_id,
         status,
+        onboarding_status: driverOnboardingStatus,
         remarks,
         rejectionReasons,
       };
@@ -690,10 +686,32 @@ export class KycService {
       logger.warn('[KycService] Error emitting verdict:', e.message);
     }
 
-    // Trigger driver welcome email if Video KYC is approved
+    // Notify driver to proceed to Stage 3 (Driving Test) — final activation happens only after Driving Test approval
     if (status === 'APPROVED') {
-      EmailService.sendDriverWelcomeEmailIfVerified(session.driver_id).catch((err: any) =>
-        logger.error(`Failed to trigger welcome email in submitVerdict: ${err.message}`)
+      NotificationService.sendNotificationToDriver(
+        session.driver_id,
+        'Video KYC Approved!',
+        'Your Video KYC is verified. Please complete your Driving Assessment next to activate your account.',
+        {
+          type: 'VIDEO_KYC_APPROVED',
+          onboarding_status: 'KYC_VERIFIED',
+          sessionId: session.session_id,
+        }
+      ).catch((err: any) =>
+        logger.error(`Failed to send Video KYC approved notification: ${err?.message || err}`)
+      );
+    } else {
+      NotificationService.sendNotificationToDriver(
+        session.driver_id,
+        'Video KYC Rejected',
+        remarks || 'Your Video KYC verification was not approved. Please review your documents and retry.',
+        {
+          type: 'VIDEO_KYC_REJECTED',
+          onboarding_status: 'DOCS_REJECTED',
+          sessionId: session.session_id,
+        }
+      ).catch((err: any) =>
+        logger.error(`Failed to send Video KYC rejected notification: ${err?.message || err}`)
       );
     }
 
