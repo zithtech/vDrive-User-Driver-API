@@ -1,6 +1,6 @@
 import { Server } from 'socket.io';
 import { logger } from './logger';
-import { getPubClient, getSubClient } from './redis';
+import { getPubClient, getSubClient, getRedisClient } from './redis';
 
 /**
  * Backend ↔ backend event bus over Redis pub/sub.
@@ -78,6 +78,31 @@ export const initAdminEventSubscriber = (io: Server): void => {
 
 const dispatchToUser = async (io: Server, event: string, data: any): Promise<void> => {
   switch (event) {
+    case 'FORCE_DRIVER_OFFLINE': {
+      // An admin took the driver offline (or suspended/blocked them). Admin-BE has already refused
+      // drivers on a ride; check again here, since the ride state may have changed in between.
+      const { driverId, reason } = data || {};
+      if (!driverId) break;
+      try {
+        const rideStatus = await getRedisClient().hget(`driver_info:${driverId}`, 'ride_status');
+        if (rideStatus === 'ON_RIDE' || rideStatus === 'ARRIVING_PICKUP') {
+          logger.warn(`[bus] FORCE_DRIVER_OFFLINE skipped for ${driverId}: driver is ${rideStatus}`);
+          break;
+        }
+        // Loaded on demand: the driver service imports this module, so a static import would be circular.
+        const { DriverService } = await import('../modules/drivers/driver.service');
+        await DriverService.goOffline(driverId);
+        io.to(`driver_${driverId}`).emit('FORCE_OFFLINE', {
+          reason: reason || null,
+          timestamp: new Date().toISOString(),
+        });
+        logger.info(`[bus] Driver ${driverId} taken offline by an admin`);
+      } catch (err: any) {
+        logger.error(`[bus] FORCE_DRIVER_OFFLINE failed for ${driverId}: ${err?.message || err}`);
+      }
+      break;
+    }
+
     case 'ACCOUNT_STATUS_UPDATE': {
       const { driverId, status, onboarding_status, kyc_status, reason } = data || {};
       if (driverId) {
@@ -86,6 +111,20 @@ const dispatchToUser = async (io: Server, event: string, data: any): Promise<voi
           onboarding_status,
           kyc_status,
           reason,
+          timestamp: new Date().toISOString(),
+        });
+      }
+      break;
+    }
+
+    case 'RIDER_ACCOUNT_STATUS_UPDATE': {
+      // An admin changed a rider's account status. The app re-checks its session on this; booking
+      // is refused server-side either way (see TripService.createTrip).
+      const { userId, status, reason } = data || {};
+      if (userId) {
+        io.to(`user_${userId}`).emit('ACCOUNT_STATUS_UPDATE', {
+          status,
+          reason: reason || null,
           timestamp: new Date().toISOString(),
         });
       }

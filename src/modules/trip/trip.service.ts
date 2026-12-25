@@ -6,6 +6,7 @@ import { Trip } from './trip.model';
 import { TripRepository } from './trip.repository';
 import { TripChanges } from './tripChanges.model';
 import { query } from '../../shared/database';
+import { assertCustomerAccountActive } from './riderAccount';
 import { UserRepository } from '../users/user.repository';
 import { TripTransactionService } from '../triptransactions/triptransaction.service';
 import { ActorType, TripEventType } from '../../enums/triptransaction.enums';
@@ -31,6 +32,9 @@ import { CouponService } from '../coupon-management/coupon.service';
 import { UserStatus } from '../../enums/user.enums';
 import { SUPPORTED_OUTSTATION_LOCATIONS, OutstationLocation } from './outstationLocations';
 import { RideWalletService } from '../ride-wallet/ride-wallet.service';
+import { CancellationFeeService } from '../finance/cancellation-fee.service';
+import { CancelledBy } from '../finance/finance.model';
+import { EligibilityService } from '../finance/eligibility.service';
 // Keep global map
 const tripBroadcastTimers = new Map<string, NodeJS.Timeout>();
 // 🛡️ Track cancelled trip IDs to block stale re-broadcasts
@@ -102,6 +106,9 @@ export const TripService = {
         if (!eligibility.eligible) {
           return [];
         }
+        if (!(await EligibilityService.driverRides(driverId)).eligible) {
+          return [];
+        }
       }
     }
 
@@ -128,6 +135,13 @@ export const TripService = {
     return trip;
   },
   async createTrip(data: Partial<Trip>, couponCode?: string) {
+    // A customer with an unpaid approved cancellation penalty clears it before booking again.
+    // Bookings an admin makes on a customer's behalf are not blocked.
+    if (data.user_id && !(data as any).created_by) {
+      await assertCustomerAccountActive(data.user_id);
+      await EligibilityService.assertCustomerCanBook(data.user_id);
+    }
+
     if (data.package_hours && data.package_hours > 0 && data.ride_type === RideType.ONE_WAY) {
       data.ride_type = RideType.ROUND_TRIP;
     }
@@ -394,6 +408,9 @@ export const TripService = {
           'Insufficient ride wallet balance. Please recharge before accepting rides.',
       };
     }
+
+    // Main wallet side (separate from the ride wallet): unpaid penalties and the minimum balance.
+    await EligibilityService.assertDriverCanTakeRides(driverId);
 
     // Conflict Check 1: Must not be already on a trip
     if (driver?.availability?.status === DriverAvailabilityStatus.ON_TRIP) {
@@ -849,6 +866,20 @@ export const TripService = {
         const resetTrip = await TripRepository.resetForRedispatch(tripId, trip.driver_id!);
         if (!resetTrip) throw { statusCode: 500, message: 'Failed to reset trip for re-dispatch' };
 
+        // 5b'. Record the driver cancellation for the fee engine. The trip is re-dispatched, not cancelled:
+        //      SHADOW records only; ENFORCE can charge the driver a penalty from the main wallet.
+        await CancellationFeeService.recordSafely({
+          tripId,
+          userId: trip.user_id,
+          driverId: trip.driver_id,
+          previousStatus: String(trip.trip_status),
+          cancelledBy: 'DRIVER',
+          cancelReason: mappedReason,
+          acceptedAt: trip.assigned_at,
+          tripCancelled: false,
+          idempotencyKey: `cancel:${tripId}:redispatch:${trip.driver_id}:${currentRedispatchCount + 1}`,
+        });
+
         // 5c. Log the cancellation event
         await TripTransactionService.logEvent({
           trip_id: trip.trip_id!,
@@ -957,6 +988,19 @@ export const TripService = {
     );
 
     if (!updatedTrip) throw { statusCode: 500, message: 'Failed to cancel trip' };
+
+    // ─── 6b. RECORD FOR THE CANCELLATION FEE ENGINE (record-only, never blocks) ──
+    await CancellationFeeService.recordSafely({
+      tripId,
+      userId: trip.user_id,
+      driverId: trip.driver_id,
+      previousStatus: String(trip.trip_status),
+      cancelledBy: cancelBy as CancelledBy,
+      cancelReason: mappedReason,
+      acceptedAt: trip.assigned_at,
+      tripCancelled: true,
+      idempotencyKey: `cancel:${tripId}`,
+    });
 
     // ─── 7. RESET DRIVER AVAILABILITY ───────────────────────────────
     if (trip.driver_id) {

@@ -1,5 +1,7 @@
 import { getClient, query } from '../../shared/database';
 import { logger } from '../../shared/logger';
+import { LedgerOptions, ledgerValues } from '../../shared/walletLedger';
+import { EligibilityService, dispatchFilterSql } from '../finance/eligibility.service';
 import {
   Driver,
   CreateDriverInput,
@@ -749,6 +751,7 @@ export const DriverRepository = {
       const minRequiredBalance = Math.max(Number(walletConfig.min_required_balance ?? 1), 0.01);
 
       // 2. Query Postgres to filter by availability & Ride-Value Wallet balance (no subscription tier restriction)
+      const gate = await EligibilityService.dispatchGate();
       const sqlQuery = `
          SELECT
           d.id,
@@ -767,8 +770,9 @@ export const DriverRepository = {
         AND d.status = 'active'
         AND drw.available_balance > 0
         AND drw.available_balance >= $2
+        ${dispatchFilterSql(gate, 3, 4)}
       `;
-      const { rows } = await query(sqlQuery, [driverIds, minRequiredBalance]);
+      const { rows } = await query(sqlQuery, [driverIds, minRequiredBalance, gate.blockPenalties, gate.minMainBalancePaise]);
 
       // 3. Combine DB details with real-time Redis coordinates
       const onlineDrivers = rows.map((dbDriver) => {
@@ -795,6 +799,7 @@ export const DriverRepository = {
     logger.info(`findNearbyDriversPostGIS: lng=${lng}, lat=${lat}, radius=${radiusMeters}, rideType=${rideType}`);
     const walletConfig = await RideWalletRepository.getConfig();
     const minRequiredBalance = Math.max(Number(walletConfig.min_required_balance ?? 1), 0.01);
+    const gate = await EligibilityService.dispatchGate();
 
     const sqlQuery = `
        SELECT
@@ -819,9 +824,10 @@ export const DriverRepository = {
       AND d.last_active >= NOW() - INTERVAL '5 minutes'
       AND d.location IS NOT NULL
       AND ST_DWithin(d.location, ST_MakePoint($1, $2)::geography, $3)
+      ${dispatchFilterSql(gate, 5, 6)}
     ORDER BY distance_meters ASC;
     `;
-    const { rows } = await query(sqlQuery, [lng, lat, radiusMeters, minRequiredBalance]);
+    const { rows } = await query(sqlQuery, [lng, lat, radiusMeters, minRequiredBalance, gate.blockPenalties, gate.minMainBalancePaise]);
     if (rows.length > 0) {
       logger.info(`PostGIS found ${rows.length} drivers. Closest: ${rows[0].id} at ${rows[0].distance_meters}m, Farthest: ${rows[rows.length - 1].id} at ${rows[rows.length - 1].distance_meters}m`);
     } else {
@@ -889,7 +895,8 @@ export const DriverRepository = {
     type: string,
     description: string,
     externalClient?: any,
-    referenceId?: string
+    referenceId?: string,
+    opts?: LedgerOptions
   ): Promise<void> {
     const client = externalClient || (await getClient());
     const shouldRelease = !externalClient;
@@ -898,7 +905,7 @@ export const DriverRepository = {
     try {
       if (shouldTransact) await client.query('BEGIN');
 
-      // 1. Upsert the wallet balance
+      // 1. Upsert the wallet balance (before/after computed by Postgres in NUMERIC)
       const updateSql = `
         INSERT INTO driver_wallets (driver_id, balance, created_at, updated_at)
         VALUES ($2, $1, NOW(), NOW())
@@ -906,8 +913,10 @@ export const DriverRepository = {
         DO UPDATE SET 
             balance = driver_wallets.balance + EXCLUDED.balance,
             updated_at = NOW()
+        RETURNING balance AS balance_after, balance - $1::numeric AS balance_before
       `;
-      await client.query(updateSql, [amount, driverId]);
+      const balances = await client.query(updateSql, [amount, driverId]);
+      const { balance_before, balance_after } = balances.rows[0];
 
       // 1.5 Sync to drivers table
       const syncSql = `
@@ -919,10 +928,21 @@ export const DriverRepository = {
 
       // 2. Record the transaction
       const usageSql = `
-        INSERT INTO driver_wallet_transactions (driver_id, amount, transaction_type, description, reference_id, created_at)
-        VALUES ($1, $2, $3, $4, $5, NOW())
+        INSERT INTO driver_wallet_transactions
+          (driver_id, amount, transaction_type, description, reference_id, balance_before, balance_after,
+           source, ride_id, idempotency_key, admin_id, metadata, status, created_at)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NOW())
       `;
-      await client.query(usageSql, [driverId, amount, type, description, referenceId || null]);
+      await client.query(usageSql, [
+        driverId,
+        amount,
+        type,
+        description,
+        referenceId || null,
+        balance_before,
+        balance_after,
+        ...ledgerValues(opts, type),
+      ]);
 
       if (shouldTransact) await client.query('COMMIT');
     } catch (error) {
@@ -942,7 +962,8 @@ export const DriverRepository = {
     amount: number,
     type: string,
     description: string,
-    externalClient?: any
+    externalClient?: any,
+    opts?: LedgerOptions
   ): Promise<void> {
     const client = externalClient || (await getClient());
     const shouldRelease = !externalClient;
@@ -957,12 +978,14 @@ export const DriverRepository = {
         SET balance = balance - $1,
             updated_at = NOW() 
         WHERE driver_id = $2 AND balance >= $1
+        RETURNING balance AS balance_after, balance + $1::numeric AS balance_before
       `;
       const result = await client.query(updateSql, [amount, driverId]);
 
       if (result.rowCount === 0) {
         throw new Error('Insufficient wallet balance');
       }
+      const { balance_before, balance_after } = result.rows[0];
 
       // 1.5 Sync to drivers table
       const syncSql = `
@@ -974,10 +997,20 @@ export const DriverRepository = {
 
       // 2. Record the transaction
       const usageSql = `
-        INSERT INTO driver_wallet_transactions (driver_id, amount, transaction_type, description, created_at)
-        VALUES ($1, $2, $3, $4, NOW())
+        INSERT INTO driver_wallet_transactions
+          (driver_id, amount, transaction_type, description, balance_before, balance_after,
+           source, ride_id, idempotency_key, admin_id, metadata, status, created_at)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NOW())
       `;
-      await client.query(usageSql, [driverId, -amount, type, description]);
+      await client.query(usageSql, [
+        driverId,
+        -amount,
+        type,
+        description,
+        balance_before,
+        balance_after,
+        ...ledgerValues(opts, type),
+      ]);
 
       if (shouldTransact) await client.query('COMMIT');
     } catch (error) {

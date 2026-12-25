@@ -285,5 +285,27 @@ export const initCronJobs = () => {
     }
   });
 
+  // Finance reconciliation: Daily at 3 AM (read-only; logs every mismatch at error level)
+  cron.schedule('0 3 * * *', async () => {
+    const lockKey = 'daily_finance_reconciliation';
+    const hasLock = await acquireLock(lockKey, 3600);
+    if (!hasLock) return;
+    try {
+      const { ReconciliationService } = require('../modules/finance/reconciliation.service');
+      const report = await ReconciliationService.runAndLog();
+      if (!report.ok) {
+        notifyAdmin('FINANCE_RECONCILIATION_MISMATCH', {
+          counts: report.counts,
+          issues: report.issues.length,
+          ran_at: report.ran_at,
+        });
+      }
+    } catch (error) {
+      logger.error('Error in finance reconciliation job:', error);
+    } finally {
+      await releaseLock(lockKey);
+    }
+  });
+
   logger.info('✅ Cron jobs initialized');
 };

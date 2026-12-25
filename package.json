@@ -37,6 +37,7 @@
     "winston": "^3.17.0"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "^0.2.17",
     "@types/bcrypt": "^6.0.0",
     "@types/compression": "^1.8.1",
     "@types/cookie-parser": "^1.4.9",
@@ -70,7 +71,7 @@
     "lint": "eslint .",
     "format": "prettier --write \"src/**/*.{ts,js,json}\"",
     "format:check": "prettier --check \"src/**/*.{ts,js,json}\"",
-    "test": "jest --coverage",
+    "test": "node --experimental-vm-modules ./node_modules/jest/bin/jest.js --coverage",
     "test:auth": "jest __tests__ --testNamePattern=\"Auth\"",
     "dev": "ts-node-dev --respawn --transpile-only --ignore-watch logs --ignore-watch app.log src/server.ts",
     "simulate:live": "ts-node --transpile-only src/scripts/simulate-live-drivers.ts",

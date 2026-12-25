@@ -348,6 +348,18 @@ export const DriverService = {
       throw { statusCode: 404, message: 'Driver not found' };
     }
 
+    // Suspended, blocked or inactive accounts can't take rides, so they shouldn't appear online either.
+    if (driver.status && driver.status !== 'active') {
+      throw {
+        statusCode: 403,
+        code: 'ACCOUNT_NOT_ACTIVE',
+        message:
+          driver.status === 'suspended' || driver.status === 'blocked'
+            ? `Your account is ${driver.status}. Please contact support.`
+            : 'Your account is not active yet. Please contact support.',
+      };
+    }
+
     // Verify driver has sufficient Ride Wallet balance before going online (no deduction on go-online)
     const eligibility = await RideWalletService.checkDriverEligibility(driverId);
     if (!eligibility.eligible) {
@@ -359,6 +371,10 @@ export const DriverService = {
           'Insufficient ride wallet balance. Please recharge to go online and accept rides.',
       };
     }
+
+    // Main wallet side (separate from the ride wallet): unpaid penalties and the minimum balance.
+    const { EligibilityService } = require('../finance/eligibility.service');
+    await EligibilityService.assertDriverCanTakeRides(driverId);
 
     // Check previous online session to see if driver was inactive for > 7 days
     const lastSessionResult = await query(

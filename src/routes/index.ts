@@ -13,10 +13,7 @@ import simulationRoutes from '../modules/simulation/simulation.routes';
 import tripTransactionRoutes from '../modules/triptransactions/triptransaction.routes';
 import pricingRoutes from '../modules/pricing/pricing.routes';
 import subscriptionRoutes from '../modules/subscriptions/subscription.routes';
-import {
-  rideWalletRouter,
-  rideWalletAdminRouter,
-} from '../modules/ride-wallet/ride-wallet.routes';
+import { rideWalletRouter, rideWalletAdminRouter } from '../modules/ride-wallet/ride-wallet.routes';
 import { RideWalletController } from '../modules/ride-wallet/ride-wallet.controller';
 import { RideWalletService } from '../modules/ride-wallet/ride-wallet.service';
 import driverDocumentsRoutes from '../modules/drivers/driver-documents.routes';
@@ -35,9 +32,9 @@ import kycRoutes from '../modules/kyc/kyc.routes';
 import drivingTestRoutes from '../modules/driving-test/driving-test.routes';
 import { logger } from '../shared/logger';
 import { mainWalletAdminRouter } from '../modules/main-wallet-admin/mainWalletAdmin.routes';
+import { financeAdminRouter, financeAppRouter } from '../modules/finance/finance.routes';
 
 const router = Router();
-router.use((req, res, next) => { require('fs').appendFileSync('/tmp/vdrive-index-path.log', 'index.ts hit! path: ' + req.path + '\n'); next(); });
 
 router.get('/health-check', (req, res) => {
   logger.info('Health check called');
@@ -119,6 +116,7 @@ router.get('/recharge-plans', RideWalletController.getRechargePlans);
 router.use('/wallet', rideWalletRouter);
 router.use('/admin/ride-wallet', rideWalletAdminRouter);
 router.use('/admin/main-wallet', mainWalletAdminRouter);
+router.use('/admin/finance', financeAdminRouter);
 router.use('/invoices', emailRoutes);
 router.use('/subscriptions', subscriptionRoutes);
 router.use('/admin', adminRoutes);
@@ -145,5 +143,6 @@ router.use('/drivers/documents', driverDocumentsRoutes);
 router.use('/drivers/trip-verification', tripVerificationRoutes);
 router.use('/coupons', couponRoutes);
 router.use('/wallet', walletRoutes);
+router.use('/finance', financeAppRouter);
 
 export default router;

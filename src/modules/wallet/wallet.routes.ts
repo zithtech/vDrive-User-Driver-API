@@ -1,12 +1,13 @@
 import { Router } from 'express';
 import { WalletController } from './wallet.controller';
+import { requireSelf } from '../../shared/requireSelf';
 
 const router = Router();
 
-// In a real app, these routes should be protected by an authentication middleware
-// For this example, we assume userId is either passed in req.user by a middleware
-// or explicitly provided in the URL/body for testing purposes.
-router.get('/settings/:userId', WalletController.getSettings);
-router.put('/settings/:userId', WalletController.updateSettings);
+// Mounted after isAuthenticated (routes/index.ts). A customer can only read or change
+// their own auto-reload settings.
+const ownSettings = requireSelf('userId', 'customer');
+router.get('/settings/:userId', ownSettings, WalletController.getSettings);
+router.put('/settings/:userId', ownSettings, WalletController.updateSettings);
 
 export default router;

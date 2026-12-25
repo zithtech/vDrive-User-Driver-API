@@ -211,21 +211,18 @@ export const UserService = {
     if (!user) throw { statusCode: 404, message: 'User not found' };
 
     const otpData = (await AuthRepository.getOtpData(user.phone_number, user.role || 'customer')) as any;
-    if (!otpData) {
-      // Fallback for missing dynamically generated OTP
-      if (user.otp !== otp && otp !== '123456') {
-        throw { statusCode: 400, message: 'Invalid OTP' };
-      }
-    } else {
-      if (new Date() > new Date(otpData.expires_at)) {
-        throw { statusCode: 400, message: 'OTP expired' };
-      }
-      const isMatch = await AuthService.compareHash(otp, otpData.otp_hash);
-      if (!isMatch) {
-        throw { statusCode: 400, message: 'Invalid OTP' };
-      }
-      await AuthRepository.clearOtpRecord(user.phone_number, user.role || 'customer');
+    // Only an OTP the app requested for this phone counts: no fixed code, no stored plain OTP.
+    if (!otpData?.otp_hash) {
+      throw { statusCode: 400, message: 'Please request a new OTP' };
     }
+    if (new Date() > new Date(otpData.expires_at)) {
+      throw { statusCode: 400, message: 'OTP expired' };
+    }
+    const isMatch = await AuthService.compareHash(String(otp ?? ''), otpData.otp_hash);
+    if (!isMatch) {
+      throw { statusCode: 400, message: 'Invalid OTP' };
+    }
+    await AuthRepository.clearOtpRecord(user.phone_number, user.role || 'customer');
 
     const scheduledDate = new Date();
     scheduledDate.setDate(scheduledDate.getDate() + 30); // 30 days grace period

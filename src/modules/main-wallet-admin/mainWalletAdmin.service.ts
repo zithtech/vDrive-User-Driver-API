@@ -142,14 +142,21 @@ export const MainWalletAdminService = {
         input.driver_id,
       ]);
       await client.query(
-        `INSERT INTO driver_wallet_transactions (driver_id, amount, transaction_type, description, reference_id, created_at)
-         VALUES ($1, $2, $3, $4, $5, NOW())`,
+        `INSERT INTO driver_wallet_transactions
+           (driver_id, amount, transaction_type, description, reference_id,
+            balance_before, balance_after, source, admin_id, idempotency_key, metadata, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, 'ADMIN_ADJUSTMENT', $8, $9, $10, NOW())`,
         [
           input.driver_id,
           rupees(deltaPaise),
           input.adjustment_type === 'CREDIT' ? 'ADMIN_CREDIT' : 'ADMIN_DEBIT',
           description,
           referenceId,
+          rupees(beforePaise),
+          rupees(afterPaise),
+          input.admin_id || null,
+          `mwa:${input.idempotency_key}`,
+          JSON.stringify({ reason_code: input.reason_code }),
         ]
       );
       const adj = await client.query(

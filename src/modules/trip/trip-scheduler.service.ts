@@ -1,8 +1,11 @@
 import { query } from '../../shared/database';
+import { CancelReason } from '../../enums/trip.enums';
 import { logger } from '../../shared/logger';
 import { NotificationService } from '../notifications/notification.service';
 import { DriverRepository } from '../drivers/driver.repository';
 import { RideWalletRepository } from '../ride-wallet/ride-wallet.repository';
+import { CancellationFeeService } from '../finance/cancellation-fee.service';
+import { EligibilityService, dispatchFilterSql } from '../finance/eligibility.service';
 
 export const TripSchedulerService = {
   /**
@@ -239,6 +242,7 @@ export const TripSchedulerService = {
 
       const walletConfig = await RideWalletRepository.getConfig();
       const minRequiredBalance = Math.max(Number(walletConfig.min_required_balance ?? 1), 0.01);
+      const gate = await EligibilityService.dispatchGate();
 
       // Fetch UNIQUE fcm_tokens for active drivers with sufficient Ride Wallet balance (no subscription tier gating)
       const eligibleDrivers = await query(
@@ -249,8 +253,9 @@ export const TripSchedulerService = {
            AND d.onboarding_status IN ('ACTIVE', 'ONBOARDING_COMPLETED', 'DOCUMENTS_APPROVED', 'DOCUMENTS_VERIFIED', 'SUBSCRIPTION_ACTIVE')
            AND drw.available_balance > 0
            AND drw.available_balance >= $1
-           AND d.fcm_token IS NOT NULL`,
-        [minRequiredBalance]
+           AND d.fcm_token IS NOT NULL
+           ${dispatchFilterSql(gate, 2, 3)}`,
+        [minRequiredBalance, gate.blockPenalties, gate.minMainBalancePaise]
       );
 
       for (const trip of result.rows) {
@@ -302,6 +307,7 @@ export const TripSchedulerService = {
     try {
       const walletConfig = await RideWalletRepository.getConfig();
       const minRequiredBalance = Math.max(Number(walletConfig.min_required_balance ?? 1), 0.01);
+      const gate = await EligibilityService.dispatchGate();
 
       // Fetch UNIQUE fcm_tokens for active drivers with sufficient Ride Wallet balance (no subscription tier gating)
       const eligibleDrivers = await query(
@@ -312,8 +318,9 @@ export const TripSchedulerService = {
            AND d.onboarding_status IN ('ACTIVE', 'ONBOARDING_COMPLETED', 'DOCUMENTS_APPROVED', 'DOCUMENTS_VERIFIED', 'SUBSCRIPTION_ACTIVE')
            AND drw.available_balance > 0
            AND drw.available_balance >= $1
-           AND d.fcm_token IS NOT NULL`,
-        [minRequiredBalance]
+           AND d.fcm_token IS NOT NULL
+           ${dispatchFilterSql(gate, 2, 3)}`,
+        [minRequiredBalance, gate.blockPenalties, gate.minMainBalancePaise]
       );
 
       const startTimeStr =
@@ -378,6 +385,17 @@ export const TripSchedulerService = {
 
       for (const trip of result.rows) {
         logger.info(`Auto-cancelled scheduled trip ${trip.trip_id} as start time + grace period passed without driver assignment.`);
+
+        // Record for the fee engine: a system cancellation never charges anyone.
+        await CancellationFeeService.recordSafely({
+          tripId: trip.trip_id,
+          userId: trip.user_id,
+          previousStatus: 'REQUESTED',
+          cancelledBy: 'SYSTEM',
+          cancelReason: 'NO_DRIVER_AVAILABLE',
+          tripCancelled: true,
+          idempotencyKey: `cancel:${trip.trip_id}`,
+        });
 
         // Notify User
         const userQuery = await query('SELECT fcm_token FROM users WHERE id = $1', [trip.user_id]);
@@ -523,8 +541,10 @@ export const TripSchedulerService = {
           logger.info(`Max re-dispatch reached for trip ${trip.trip_id}. Fully cancelling.`);
           
           await query(
-            `UPDATE trips SET trip_status = 'CANCELLED', cancel_reason = 'DRIVER_NO_SHOW', cancel_by = 'SYSTEM', updated_at = NOW() WHERE trip_id = $1`,
-            [trip.trip_id]
+            // cancel_reason must be a CancelReason value: 'DRIVER_NO_SHOW' is not one, so the update failed
+            // and the trip was never cancelled. NO_SHOW + cancel_by SYSTEM (notes say it was the driver).
+            `UPDATE trips SET trip_status = 'CANCELLED', cancel_reason = $2, cancel_by = 'SYSTEM', updated_at = NOW() WHERE trip_id = $1`,
+            [trip.trip_id, CancelReason.NO_SHOW]
           );
 
           await query(
@@ -532,6 +552,18 @@ export const TripSchedulerService = {
              VALUES ($1, 'CANCELLED', 'SYSTEM', $2, 'CANCELLED', 'Auto cancelled: driver no-show and max redispatch reached', NOW())`,
             [trip.trip_id, trip.trip_status]
           );
+
+          await CancellationFeeService.recordSafely({
+            tripId: trip.trip_id,
+            userId: trip.user_id,
+            driverId: trip.driver_id,
+            previousStatus: String(trip.trip_status),
+            cancelledBy: 'SYSTEM',
+            cancelReason: CancelReason.NO_SHOW,
+            acceptedAt: trip.assigned_at,
+            tripCancelled: true,
+            idempotencyKey: `cancel:${trip.trip_id}`,
+          });
 
           // Notify User
           const userQuery = await query('SELECT fcm_token FROM users WHERE id = $1', [trip.user_id]);

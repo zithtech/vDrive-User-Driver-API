@@ -1,4 +1,5 @@
 // src/modules/users/user.service.ts
+import { publicUser } from '../users/publicUser';
 import { query } from '../../shared/database';
 import { AuthRepository } from './auth.repository';
 import { DriverRepository } from '../drivers/driver.repository';
@@ -702,7 +703,8 @@ export const AuthService = {
 
   async getMe(userId: string): Promise<User | null> {
     const user = await UserRepository.findById(userId, UserStatus.ACTIVE);
-    if (user) return user;
+    // The app's own profile: never the password, OTP, wallet PIN hash or push token.
+    if (user) return publicUser(user);
 
     const driver = await DriverRepository.findById(userId);
     if (driver) {

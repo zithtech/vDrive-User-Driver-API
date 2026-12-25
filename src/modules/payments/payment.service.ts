@@ -142,72 +142,22 @@ export const PaymentService = {
     }
   },
 
-  async verifyWalletTopupSignature(data: IVerifyPaymentRequest & { driverId: string; amount: number }): Promise<boolean> {
-    try {
-      const { razorpay_order_id, razorpay_payment_id, razorpay_signature, driverId, amount } = data;
-      const secret = process.env.RAZORPAY_KEY_SECRET as string;
-
-      const generated_signature = crypto
-        .createHmac('sha256', secret)
-        .update(razorpay_order_id + '|' + razorpay_payment_id)
-        .digest('hex');
-
-      if (generated_signature === razorpay_signature) {
-        const { DriverRepository } = require('../drivers/driver.repository');
-        
-        // Prevent duplicate processing
-        const { query } = require('../../shared/database');
-        const existing = await query('SELECT id FROM driver_wallet_transactions WHERE reference_id = $1', [razorpay_order_id]);
-        if (existing.rows.length > 0) {
-          logger.info(`Wallet topup already processed for order: ${razorpay_order_id}`);
-          return true;
-        }
-
-        let paymentMethodStr = 'Razorpay';
-        try {
-          const payment = await razorpay.payments.fetch(razorpay_payment_id);
-          if (payment) {
-            if (payment.method === 'upi') {
-              let appName = 'UPI';
-              if (payment.vpa) {
-                const vpa = payment.vpa.toLowerCase();
-                if (vpa.includes('@ybl') || vpa.includes('@ibl')) appName = 'PhonePe';
-                else if (vpa.includes('@ok') || vpa.includes('@gpay')) appName = 'Google Pay';
-                else if (vpa.includes('@paytm')) appName = 'Paytm';
-                else if (vpa.includes('@amazon')) appName = 'Amazon Pay';
-              }
-              paymentMethodStr = `UPI • ${appName}`;
-            } else if (payment.method === 'card') {
-              paymentMethodStr = 'Card';
-            } else if (payment.method === 'netbanking') {
-              paymentMethodStr = `Netbanking • ${payment.bank || 'Bank'}`;
-            } else if (payment.method === 'wallet') {
-              paymentMethodStr = `Wallet • ${payment.wallet || 'App'}`;
-            } else {
-              paymentMethodStr = payment.method || 'Razorpay';
-            }
-          }
-        } catch (e: any) {
-          logger.error(`Error fetching payment details from Razorpay: ${e.message}`);
-        }
-
-        // Add to wallet
-        await DriverRepository.addToWallet(
-          driverId,
-          amount,
-          'TOPUP',
-          `Topup via ${paymentMethodStr} [${razorpay_order_id}][${razorpay_payment_id}]`,
-          undefined,
-          razorpay_order_id
-        );
-
-        return true;
-      }
-      return false;
-    } catch (error) {
-      logger.error(`Service Error (verifyWalletTopupSignature): ${error}`);
-      throw error;
+  /** Human label for a Razorpay payment, e.g. "UPI • PhonePe", for ledger descriptions. */
+  describePaymentMethod(payment: any): string {
+    if (!payment) return 'Razorpay';
+    if (payment.method === 'upi') {
+      let appName = 'UPI';
+      const vpa = String(payment.vpa || '').toLowerCase();
+      if (vpa.includes('@ybl') || vpa.includes('@ibl')) appName = 'PhonePe';
+      else if (vpa.includes('@ok') || vpa.includes('@gpay')) appName = 'Google Pay';
+      else if (vpa.includes('@paytm')) appName = 'Paytm';
+      else if (vpa.includes('@amazon')) appName = 'Amazon Pay';
+      return `UPI • ${appName}`;
     }
+    if (payment.method === 'card') return 'Card';
+    if (payment.method === 'netbanking') return `Netbanking • ${payment.bank || 'Bank'}`;
+    if (payment.method === 'wallet') return `Wallet • ${payment.wallet || 'App'}`;
+    return payment.method || 'Razorpay';
   },
 
   async createUPIOrder(params: {
