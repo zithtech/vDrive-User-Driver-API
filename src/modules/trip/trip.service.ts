@@ -974,10 +974,18 @@ export const TripService = {
     }
 
     // ─── 6. PERMANENT CANCELLATION (user/admin cancel, or max re-dispatch exceeded) ──
-    const newStatus =
-      trip.trip_status === TripStatus.LIVE
-        ? TripStatus.MID_CANCELLED
-        : TripStatus.CANCELLED;
+    // Once the rider is picked up, a cancellation is mid-trip (live, waiting, day halt, return leg...).
+    const STARTED_STATUSES: string[] = [
+      TripStatus.LIVE,
+      TripStatus.DESTINATION_REACHED,
+      TripStatus.WAITING,
+      TripStatus.DAY_HALT,
+      TripStatus.RETURN_STARTED,
+      TripStatus.RETURN_REACHED,
+    ];
+    const newStatus = STARTED_STATUSES.includes(trip.trip_status)
+      ? TripStatus.MID_CANCELLED
+      : TripStatus.CANCELLED;
 
     const updatedTrip = await TripRepository.cancelTrip(
       tripId,
@@ -1769,6 +1777,22 @@ export const TripService = {
         driver_id: driverId,
         trip_status: TripStatus.ASSIGNED,
       });
+
+      // 📝 4a. Moved from another driver who hadn't accepted: free them and take the trip off their screen.
+      const previousDriverId = trip.driver_id && trip.driver_id !== driverId ? trip.driver_id : null;
+      if (previousDriverId) {
+        try {
+          const previous = await DriverRepository.findById(previousDriverId);
+          if (previous) {
+            await DriverRepository.update(previousDriverId, {
+              availability: { ...previous.availability, status: DriverAvailabilityStatus.ONLINE },
+            });
+          }
+          emitToRoom(`driver_${previousDriverId}`, 'TRIP_REMOVED', { tripId });
+        } catch (err: any) {
+          logger.error(`Failed to release previous driver ${previousDriverId} on reassign: ${err.message}`);
+        }
+      }
 
       // 📝 4b. Update Driver status to prevent double-assignment
       await DriverRepository.update(driverId, {

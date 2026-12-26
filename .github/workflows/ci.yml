@@ -1,0 +1,58 @@
+# Checks every pull request and every push to main.
+# Type check, tests and build must pass. Lint blocks only on files the change touches,
+# so the existing lint debt doesn't keep every build red (fix it in batches, then lint all).
+#
+# Tests never touch a real database: DB_* below point at nothing.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DB_HOST: 127.0.0.1
+  DB_PORT: '1'
+  DB_USER: ci
+  DB_PASSWORD: ci
+  DB_NAME: ci_blocked_test
+  DATABASE_URL: postgres://ci:ci@127.0.0.1:1/ci_blocked_test
+  REDIS_URL: redis://127.0.0.1:1
+  JWT_SECRET: ci-jwt-secret
+  JWT_REFRESH_SECRET: ci-refresh-secret
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+
+      - name: Type check
+        run: npx tsc --noEmit -p .
+
+      - name: Lint changed files
+        if: github.event_name == 'pull_request'
+        run: |
+          git diff --name-only --diff-filter=ACMR "origin/${{ github.base_ref }}...HEAD" -- '*.ts' \
+            | xargs -r -d '\n' npx eslint --no-warn-ignored
+
+      - name: Lint everything (report only)
+        run: npx eslint . || echo "::warning::Existing lint errors remain — see the log above"
+
+      - name: Tests
+        run: node --experimental-vm-modules ./node_modules/jest/bin/jest.js
+
+      - name: Build
+        run: npm run build

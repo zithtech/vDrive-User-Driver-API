@@ -236,7 +236,12 @@ export const TripController = {
         message: 'Trip cancelled successfully',
         data: trip,
       });
-    } catch (error) {
+    } catch (error: any) {
+      // Rule errors (already finished, not allowed for this party) carry their own status and message.
+      if (error?.statusCode && error.statusCode < 500) {
+        return res.status(error.statusCode).json({ success: false, message: error.message, code: error.code });
+      }
+      logger.error(`cancelTrip error: ${error?.message || error}`);
       return res.status(500).json({ success: false, message: 'Could not cancel trip' });
     }
   },

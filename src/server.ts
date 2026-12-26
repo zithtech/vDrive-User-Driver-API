@@ -2,11 +2,14 @@ process.env.TZ = 'UTC';
 import config from './config';
 import app from './app';
 import { logger } from './shared/logger';
+import { flushMonitoring, initMonitoring, reportError } from './shared/monitoring';
 import { connectDatabase } from './shared/database';
 import { connectRedis, disconnectRedis } from './shared/redis';
 import { initSocket } from './sockets/socket';
 import { initCronJobs } from './shared/cron';
 import { initBroadcastCancellationListener } from './modules/trip/trip.service';
+
+initMonitoring('vdrive-user-driver-api');
 
 const PORT = config.port || 3000;
 
@@ -43,13 +46,17 @@ async function startServer() {
 
     process.on('unhandledRejection', (reason) => {
       logger.warn('⚠️ [Process] Unhandled Rejection (prevented crash):', reason);
+      reportError(reason, { kind: 'unhandledRejection' });
     });
 
     process.on('uncaughtException', (err) => {
       logger.error('⚠️ [Process] Uncaught Exception (prevented crash):', err);
+      reportError(err, { kind: 'uncaughtException' });
     });
   } catch (error) {
     logger.error('❌ Failed to start server:', error);
+    reportError(error, { kind: 'startup' });
+    await flushMonitoring();
     process.exit(1);
   }
 }
