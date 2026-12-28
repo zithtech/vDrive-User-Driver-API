@@ -127,6 +127,36 @@ export class KycRepository {
     return res.rows[0] || null;
   }
 
+  /**
+   * Atomically claims a session for an admin. Returns null when the session has ended or another
+   * admin is already in the call, so two admins answering the same ring can't both join.
+   */
+  public static async claimForAdmin(
+    sessionId: string,
+    adminId: string | null,
+    adminName: string
+  ): Promise<VideoKycSession | null> {
+    await this.ensureTable();
+    const uuidAdminId =
+      adminId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(adminId)
+        ? adminId
+        : null;
+    const sql = `
+      UPDATE video_kyc_sessions
+      SET status = 'IN_CALL',
+          admin_id = COALESCE($2::uuid, admin_id),
+          admin_name = $3,
+          started_at = COALESCE(started_at, NOW()),
+          updated_at = NOW()
+      WHERE session_id = $1
+        AND status NOT IN ('CANCELLED', 'MISSED', 'DECLINED', 'COMPLETED', 'REJECTED')
+        AND (status <> 'IN_CALL' OR admin_id IS NULL OR $2::uuid IS NULL OR admin_id = $2::uuid)
+      RETURNING *
+    `;
+    const res = await query(sql, [sessionId, uuidAdminId, adminName]);
+    return res.rows[0] || null;
+  }
+
   public static async update(sessionId: string, updates: Partial<VideoKycSession>): Promise<VideoKycSession | null> {
     await this.ensureTable();
     const fields: string[] = [];
@@ -167,8 +197,26 @@ export class KycRepository {
         d.last_name,
         d.phone_number,
         d.profile_pic_url,
-        d.city,
-        d.onboarding_status
+        -- drivers has no city column; it lives in the address JSON when present.
+        d.address->>'city' AS city,
+        d.t2d_id AS t2driver,
+        d.onboarding_status,
+        -- Same shape as the NEW_VIDEO_KYC_REQUEST payload, so the admin dashboard can rebuild a
+        -- ringing call after a page refresh and open it with documents attached.
+        COALESCE(
+          (
+            SELECT json_agg(json_build_object(
+              'id', dd.id,
+              'document_type', dd.document_type,
+              'document_url', dd.document_url,
+              'status', dd.status,
+              'document_number', dd.document_number
+            ))
+            FROM driver_documents dd
+            WHERE dd.driver_id = v.driver_id
+          ),
+          '[]'::json
+        ) AS documents
       FROM video_kyc_sessions v
       LEFT JOIN drivers d ON v.driver_id = d.id
       WHERE v.status IN ('QUEUED', 'RETRYING', 'PENDING_SCHEDULING')

@@ -83,6 +83,10 @@ export class KycService {
         `UPDATE drivers SET onboarding_status = $1, updated_at = NOW() WHERE id = $2`,
         ['VIDEO_KYC_WAITING', driverId]
       );
+    } else {
+      // Re-requesting reuses the open session: bump updated_at so the admin dashboard treats it
+      // as a fresh ring rather than a stale row from whenever the session was first created.
+      session = (await KycRepository.update(session.session_id, {})) || session;
     }
 
     const position = await KycRepository.getQueuePosition(session.session_id);
@@ -93,7 +97,7 @@ export class KycService {
     let documents: any[] = [];
     try {
       const driverRes = await query(
-        `SELECT id, first_name, last_name, phone_number, profile_pic_url, city FROM drivers WHERE id = $1`,
+        `SELECT id, first_name, last_name, phone_number, profile_pic_url, address->>'city' AS city, t2d_id FROM drivers WHERE id = $1`,
         [driverId]
       );
       driverInfo = driverRes.rows[0] || {};
@@ -118,6 +122,7 @@ export class KycService {
       position,
       estimatedWaitSeconds,
       driver: driverInfo,
+      t2driver: driverInfo?.t2d_id || undefined,
       documents,
       location,
       timestamp: Date.now(),
@@ -502,6 +507,7 @@ export class KycService {
     notifyAdmin('VIDEO_KYC_CALL_ACCEPTED', {
       sessionId: session.session_id,
       driverId: dId,
+      acceptedBy: 'DRIVER',
       timestamp: Date.now(),
     });
 
@@ -562,13 +568,28 @@ export class KycService {
       throw new Error('Video KYC session not found');
     }
 
+    const officerName = adminName || 'Verification Officer';
+    const claimed = await KycRepository.claimForAdmin(sessionId, adminId || null, officerName);
+    if (!claimed) {
+      const err: any = new Error(
+        session.status === 'IN_CALL'
+          ? `This call was already answered by ${session.admin_name || 'another officer'}`
+          : `This Video KYC call is no longer active (${session.status})`
+      );
+      err.statusCode = 409;
+      throw err;
+    }
+
     this.clearRingTimer(sessionId);
 
-    const updated = await KycRepository.update(sessionId, {
-      status: 'IN_CALL',
-      admin_id: adminId,
-      admin_name: adminName || 'Verification Officer',
-      started_at: new Date(),
+    // Tell every admin dashboard so the incoming-call banner stops ringing on the others.
+    notifyAdmin('VIDEO_KYC_CALL_ACCEPTED', {
+      sessionId: session.session_id,
+      driverId: session.driver_id,
+      acceptedBy: 'ADMIN',
+      adminId: adminId || null,
+      adminName: officerName,
+      timestamp: Date.now(),
     });
 
     // Generate unique numeric UID for admin and wildcard token (uid 0) to avoid UID_CONFLICT
