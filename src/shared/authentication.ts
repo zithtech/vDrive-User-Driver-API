@@ -1,6 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
 import jwt, { JwtPayload } from 'jsonwebtoken';
-import { UserRepository } from '../modules/users/user.repository';
 import { User } from '../modules/users/user.model';
 
 interface AuthRequest extends Request {
@@ -24,6 +23,7 @@ const isAuthenticated = async (req: AuthRequest, res: Response, next: NextFuncti
     // jwt.verify handles expiry + invalid signature
     const decoded = jwt.verify(token, process.env.JWT_SECRET as string) as JwtPayload & {
       id: string;
+      role?: string;
     };
 
     if (!decoded?.id) {
@@ -37,7 +37,8 @@ const isAuthenticated = async (req: AuthRequest, res: Response, next: NextFuncti
 
     // Optimized: Don't query user from database for every request
     // User ID is embedded in JWT payload - no DB query needed!
-    req.user = { id: decoded.id } as any;
+    // role ('customer' | 'driver') is kept so routes can check the caller owns the resource.
+    req.user = { id: decoded.id, role: decoded.role } as any;
 
     next();
   } catch (err: any) {

@@ -1,5 +1,6 @@
 import { query } from '../../shared/database';
-import { SosEvent, SosLocation, TrustedContact } from './sos.model';
+import { SosEvent, SosEventLog, TrustedContact } from './sos.model';
+import { SosActorType, SosLogAction } from './sos.constants';
 
 export class SosRepository {
   static async createSosEvent(
@@ -22,11 +23,90 @@ export class SosRepository {
     ]);
   }
 
-  static async resolveSosEvent(id: string): Promise<void> {
-    await query(
-      "UPDATE sos_events SET status = 'RESOLVED', resolved_at = CURRENT_TIMESTAMP WHERE id = $1",
-      [id]
+  /**
+   * Resolve an ACTIVE alert and record who resolved it and how.
+   * Returns null if it was not active (already resolved) so callers can report a conflict.
+   */
+  static async resolveSosEvent(
+    id: string,
+    details: {
+      resolved_by?: string | null;
+      resolved_by_type: SosActorType;
+      reason?: string | null;
+      actions_taken?: string[] | null;
+      resolution_notes?: string | null;
+    }
+  ): Promise<SosEvent | null> {
+    const result = await query(
+      `UPDATE sos_events
+          SET status = 'RESOLVED',
+              resolved_at = CURRENT_TIMESTAMP,
+              resolved_by = $2,
+              resolved_by_type = $3,
+              reason = COALESCE($4, reason),
+              actions_taken = COALESCE($5, actions_taken),
+              resolution_notes = COALESCE($6, resolution_notes)
+        WHERE id = $1 AND status = 'ACTIVE'
+        RETURNING *`,
+      [
+        id,
+        details.resolved_by ?? null,
+        details.resolved_by_type,
+        details.reason ?? null,
+        details.actions_taken ?? null,
+        details.resolution_notes ?? null,
+      ]
     );
+    return result.rows[0] || null;
+  }
+
+  /** Mark an ACTIVE alert as being handled by an admin. */
+  static async acknowledgeSosEvent(id: string, adminId: string): Promise<SosEvent | null> {
+    const result = await query(
+      `UPDATE sos_events
+          SET acknowledged_by = $2, acknowledged_at = CURRENT_TIMESTAMP
+        WHERE id = $1 AND status = 'ACTIVE'
+        RETURNING *`,
+      [id, adminId]
+    );
+    return result.rows[0] || null;
+  }
+
+  static async addLog(
+    sos_id: string,
+    actor_type: SosActorType,
+    actor_id: string | null,
+    action: SosLogAction,
+    note?: string | null,
+    meta?: Record<string, unknown> | null
+  ): Promise<SosEventLog> {
+    const result = await query(
+      `INSERT INTO sos_event_logs (sos_id, actor_type, actor_id, action, note, meta)
+       VALUES ($1, $2, $3, $4, $5, $6)
+       RETURNING *`,
+      [sos_id, actor_type, actor_id, action, note ?? null, meta ? JSON.stringify(meta) : null]
+    );
+    return result.rows[0];
+  }
+
+  /** Timeline for one alert, oldest first, with admin names resolved. */
+  static async getLogs(sos_id: string): Promise<SosEventLog[]> {
+    const result = await query(
+      `SELECT l.*,
+              CASE WHEN l.actor_type = 'admin' THEN a.name END AS actor_name
+         FROM sos_event_logs l
+         LEFT JOIN admin_users a ON l.actor_type = 'admin' AND a.id::text = l.actor_id
+        WHERE l.sos_id = $1
+        ORDER BY l.created_at ASC, l.id ASC`,
+      [sos_id]
+    );
+    return result.rows;
+  }
+
+  static async getAdminName(adminId?: string | null): Promise<string | null> {
+    if (!adminId) return null;
+    const result = await query('SELECT name FROM admin_users WHERE id::text = $1 LIMIT 1', [adminId]);
+    return result.rows[0]?.name || null;
   }
 
   static async findById(id: string): Promise<SosEvent | null> {
@@ -140,6 +220,10 @@ export class SosRepository {
           WHEN se.user_type = 'driver' THEN (SELECT profile_pic_url FROM drivers WHERE id = se.user_id)
           ELSE (SELECT profile_url FROM users WHERE id = se.user_id)
         END AS profile_pic,
+        (SELECT name FROM admin_users WHERE id::text = se.acknowledged_by) AS acknowledged_by_name,
+        CASE WHEN se.resolved_by_type = 'admin'
+          THEN (SELECT name FROM admin_users WHERE id::text = se.resolved_by)
+        END AS resolved_by_name,
         t.trip_id AS trip_ref_id,
         (SELECT trip_code FROM trips WHERE trip_id = se.trip_id) AS trip_code,
         t.pickup_address,

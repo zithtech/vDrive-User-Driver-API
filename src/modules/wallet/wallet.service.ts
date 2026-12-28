@@ -41,64 +41,11 @@ export const WalletService = {
         return;
       }
 
-      // Check Limits
-      const dailyCount = await walletRepository.getDailyReloadCount(userId);
-      if (dailyCount >= settings.daily_limit) {
-        logger.warn(`User ${userId} exceeded daily auto-reload limit.`);
-        return;
-      }
-
-      const monthlyCount = await walletRepository.getMonthlyReloadCount(userId);
-      if (monthlyCount >= settings.monthly_limit) {
-        logger.warn(`User ${userId} exceeded monthly auto-reload limit.`);
-        return;
-      }
-
-      // Trigger payment
-      const paymentSuccess = await this.chargeSavedPaymentMethod(
-        userId,
-        settings.payment_method_id,
-        settings.reload_amount
+      // Auto-reload is switched off until a real saved-payment-method charge exists.
+      // The previous mock "charge" credited the wallet without collecting any money.
+      logger.warn(
+        `Auto-reload skipped for user ${userId}: saved-payment-method charging is not implemented`
       );
-
-      if (paymentSuccess) {
-        // Update user wallet balance using existing addToWallet method
-        await UserRepository.addToWallet(
-          userId,
-          settings.reload_amount,
-          'AUTO_RELOAD',
-          'Auto-reload triggered'
-        );
-
-        await walletRepository.recordHistory({
-          user_id: userId,
-          amount: settings.reload_amount,
-          status: 'SUCCESS',
-        });
-
-        if (settings.push_notification && fcmToken) {
-          // Send success notification
-          UserNotifications.walletAutoReloadSuccess(
-            fcmToken,
-            settings.reload_amount,
-            currentBalance + settings.reload_amount
-          ).catch((e) => logger.error('FCM Error: ' + e));
-        }
-      } else {
-        await walletRepository.recordHistory({
-          user_id: userId,
-          amount: settings.reload_amount,
-          status: 'FAILED',
-          failure_reason: 'Payment failed',
-        });
-
-        if (settings.push_notification && fcmToken) {
-          // Send failure notification
-          UserNotifications.walletAutoReloadFailed(fcmToken).catch((e) =>
-            logger.error('FCM Error: ' + e)
-          );
-        }
-      }
     } catch (error) {
       logger.error(`Error in checkAndTriggerAutoReload for user ${userId}: ${error}`);
     }
@@ -109,11 +56,10 @@ export const WalletService = {
     paymentMethodId: string | undefined,
     amount: number
   ): Promise<boolean> {
-    // Mock implementation for charging a saved payment method
-    logger.info(
-      `Mock charging payment method ${paymentMethodId} for user ${userId} amount ${amount}`
+    // Not implemented. Never report success without a verified gateway charge.
+    logger.error(
+      `chargeSavedPaymentMethod called for user ${userId} (method ${paymentMethodId}, amount ${amount}) but is not implemented`
     );
-    // Simulate successful payment 90% of the time
-    return Math.random() > 0.1;
+    return false;
   },
 };

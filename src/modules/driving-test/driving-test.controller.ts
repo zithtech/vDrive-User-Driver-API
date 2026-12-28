@@ -3,6 +3,9 @@ import { logger } from '../../shared/logger';
 import { query } from '../../shared/database';
 import { DrivingTestRepository } from './driving-test.repository';
 import { DrivingTestService } from './driving-test.service';
+import { NotificationService } from '../notifications/notification.service';
+import { EmailService } from '../email/email.service';
+import { getIO } from '../../sockets/socket';
 
 export class DrivingTestController {
   /**
@@ -27,14 +30,46 @@ export class DrivingTestController {
       const onboardingStatus = (driver.onboarding_status || '').toUpperCase();
       const kycStatus = (driver.kyc_status || '').toUpperCase();
 
-      // Check verified documents count (must have at least driving_license and aadhaar/identity verified)
+      const postDocsStatuses = new Set([
+        'DOCUMENTS_APPROVED',
+        'DOCUMENTS_VERIFIED',
+        'VIDEO_KYC_WAITING',
+        'VIDEO_KYC_RETRYING',
+        'VIDEO_KYC_IN_PROGRESS',
+        'VIDEO_KYC_PENDING_SCHEDULING',
+        'VIDEO_KYC_SCHEDULED',
+        'KYC_VERIFIED',
+        'DRIVING_TEST_INTRO',
+        'DRIVING_TEST_ELIGIBLE',
+        'DRIVING_TEST_IN_PROGRESS',
+        'DRIVING_TEST_SUBMITTED',
+        'DRIVING_TEST_PENDING_APPROVAL',
+        'DRIVING_TEST_RETEST_REQUIRED',
+        'ONBOARDING_COMPLETED',
+        'SUBSCRIPTION_ACTIVE',
+        'ACTIVE',
+      ]);
+      const postKycStatuses = new Set([
+        'KYC_VERIFIED',
+        'DRIVING_TEST_INTRO',
+        'DRIVING_TEST_ELIGIBLE',
+        'DRIVING_TEST_IN_PROGRESS',
+        'DRIVING_TEST_SUBMITTED',
+        'DRIVING_TEST_PENDING_APPROVAL',
+        'DRIVING_TEST_RETEST_REQUIRED',
+        'ONBOARDING_COMPLETED',
+        'SUBSCRIPTION_ACTIVE',
+        'ACTIVE',
+      ]);
+
+      // Check verified documents count
       const docsRes = await query(
         `SELECT COUNT(*) as verified_count FROM driver_documents 
          WHERE driver_id = $1 AND (UPPER(status) = 'APPROVED' OR UPPER(status) = 'VERIFIED')`,
         [driverId]
       );
       const verifiedDocsCount = parseInt(docsRes.rows[0]?.verified_count || '0', 10);
-      const documentKycApproved = verifiedDocsCount >= 2 || onboardingStatus === 'DOCUMENTS_APPROVED' || onboardingStatus === 'DOCUMENTS_VERIFIED';
+      const documentKycApproved = verifiedDocsCount >= 4 || postDocsStatuses.has(onboardingStatus);
 
       // Check Video KYC
       const vkycRes = await query(
@@ -42,7 +77,12 @@ export class DrivingTestController {
         [driverId]
       );
       const vkycStatus = (vkycRes.rows[0]?.status || '').toUpperCase();
-      const videoKycApproved = vkycStatus === 'VERIFIED' || vkycStatus === 'APPROVED' || kycStatus === 'VERIFIED' || onboardingStatus === 'KYC_VERIFIED';
+      const videoKycApproved =
+        vkycStatus === 'COMPLETED' ||
+        vkycStatus === 'VERIFIED' ||
+        vkycStatus === 'APPROVED' ||
+        kycStatus === 'VERIFIED' ||
+        postKycStatuses.has(onboardingStatus);
 
       const isEligible = documentKycApproved && videoKycApproved;
 
@@ -81,7 +121,8 @@ export class DrivingTestController {
    */
   public static async startSession(req: Request, res: Response): Promise<any> {
     try {
-      let { driverId, routeId, deviceModel, simultaneousCameraSupported } = req.body;
+      const { driverId, deviceModel, simultaneousCameraSupported } = req.body;
+      let { routeId } = req.body;
 
       // Validate routeId is a valid UUID, otherwise fallback to the active route
       const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -194,7 +235,7 @@ export class DrivingTestController {
    */
   public static async logCheckpointArrival(req: Request, res: Response): Promise<any> {
     try {
-      const { sessionId, checkpointId, reachedAt, speedKmh } = req.body;
+      const { sessionId, checkpointId } = req.body;
       return res.status(200).json({
         success: true,
         sessionId,
@@ -207,12 +248,51 @@ export class DrivingTestController {
     }
   }
 
+  private static parseJsonField<T>(raw: unknown): T | null {
+    if (!raw) return null;
+    if (typeof raw === 'string') {
+      try {
+        return JSON.parse(raw) as T;
+      } catch {
+        return null;
+      }
+    }
+    return raw as T;
+  }
+
   /**
    * POST /api/driving-test/complete
    */
   public static async completeSession(req: Request, res: Response): Promise<any> {
     try {
-      const { sessionId, driverId, totalDurationSeconds, totalDistanceMeters, checkpointsCompleted } = req.body;
+      const {
+        sessionId,
+        driverId,
+        totalDurationSeconds,
+        totalDistanceMeters,
+        checkpointsCompleted,
+        eventsSummary,
+        testMode,
+      } = req.body;
+
+      if (!sessionId) {
+        return res.status(400).json({ success: false, message: 'sessionId is required' });
+      }
+
+      const existingSession = await DrivingTestRepository.getSessionById(sessionId);
+      const effectiveDriverId = driverId || existingSession?.driver_id;
+
+      const parsedDuration = Number(totalDurationSeconds);
+      const safeDurationSeconds =
+        Number.isFinite(parsedDuration) && parsedDuration > 0
+          ? Math.round(parsedDuration)
+          : existingSession?.started_at
+            ? Math.max(1, Math.round((Date.now() - new Date(existingSession.started_at).getTime()) / 1000))
+            : 0;
+
+      const parsedDistance = Number(totalDistanceMeters);
+      const safeDistanceMeters =
+        Number.isFinite(parsedDistance) && parsedDistance >= 0 ? Math.round(parsedDistance) : 0;
 
       // 1. Fetch telemetry logs
       const telemetry = await DrivingTestRepository.getTelemetryBySession(sessionId);
@@ -221,15 +301,21 @@ export class DrivingTestController {
       const scoreResult = DrivingTestService.calculateScore(
         telemetry,
         Array.isArray(checkpointsCompleted) ? checkpointsCompleted : [],
-        totalDurationSeconds || 900,
-        totalDistanceMeters || 4500
+        safeDurationSeconds,
+        safeDistanceMeters,
+        Array.isArray(eventsSummary) ? eventsSummary : [],
+        testMode
       );
+
+      const requiresRetest =
+        scoreResult.autoVerdict === 'RECOMMENDED_FAIL' ||
+        scoreResult.autoVerdict === 'INSUFFICIENT_DATA';
 
       // 3. Complete session in DB
       const updatedSession = await DrivingTestRepository.completeSession(sessionId, {
-        status: scoreResult.autoVerdict === 'RECOMMENDED_FAIL' ? 'FAILED' : 'COMPLETED',
-        totalDurationSeconds: totalDurationSeconds || 900,
-        totalDistanceMeters: totalDistanceMeters || 4500,
+        status: requiresRetest ? 'FAILED' : 'COMPLETED',
+        totalDurationSeconds: safeDurationSeconds,
+        totalDistanceMeters: scoreResult.computedDistanceMeters,
         driveScore: scoreResult.driveScore,
         scoreBreakdown: scoreResult.scoreBreakdown,
         autoVerdict: scoreResult.autoVerdict,
@@ -237,12 +323,16 @@ export class DrivingTestController {
       });
 
       // 4. Update Driver Onboarding Status
-      const nextDriverStatus =
-        scoreResult.autoVerdict === 'RECOMMENDED_FAIL'
-          ? 'DRIVING_TEST_RETEST_REQUIRED'
-          : 'DRIVING_TEST_PENDING_APPROVAL';
+      const nextDriverStatus = requiresRetest
+        ? 'DRIVING_TEST_RETEST_REQUIRED'
+        : 'DRIVING_TEST_PENDING_APPROVAL';
 
-      await query(`UPDATE drivers SET onboarding_status = $1 WHERE id = $2`, [nextDriverStatus, driverId]);
+      if (effectiveDriverId) {
+        await query(`UPDATE drivers SET onboarding_status = $1 WHERE id = $2`, [
+          nextDriverStatus,
+          effectiveDriverId,
+        ]);
+      }
 
       return res.status(200).json({
         success: true,
@@ -251,6 +341,7 @@ export class DrivingTestController {
         scoreBreakdown: scoreResult.scoreBreakdown,
         autoVerdict: scoreResult.autoVerdict,
         infractions: scoreResult.infractions,
+        notes: scoreResult.notes,
         session: updatedSession,
       });
     } catch (err: any) {
@@ -271,13 +362,23 @@ export class DrivingTestController {
         return res.status(404).json({ success: false, message: 'Session not found' });
       }
 
+      const scoreBreakdown = DrivingTestController.parseJsonField(session.score_breakdown);
+      const infractions = DrivingTestController.parseJsonField(session.infractions_count);
+
       return res.status(200).json({
         success: true,
+        sessionId: session.id,
+        status: session.status,
         score: session.drive_score,
         verdict: session.auto_verdict,
-        scoreBreakdown: session.score_breakdown,
+        scoreBreakdown,
+        infractions,
         adminDecision: session.admin_decision,
         adminNotes: session.admin_notes,
+        totalDurationSeconds: session.total_duration_seconds,
+        totalDistanceMeters: session.total_distance_meters,
+        completedAt: session.completed_at,
+        reviewedAt: session.reviewed_at,
       });
     } catch (err: any) {
       logger.error('Error in getSessionResult:', err);
@@ -299,6 +400,86 @@ export class DrivingTestController {
 
       const driver = driverRes.rows[0];
 
+      const onboardingUpper = String(driver.onboarding_status || '').toUpperCase();
+
+      // Compute real Document KYC stage status
+      const docsRes = await query(
+        `SELECT document_type, status FROM driver_documents WHERE driver_id = $1`,
+        [driverId]
+      );
+      const docs = docsRes.rows || [];
+      const mandatoryDocs = ['aadhaar_card', 'driving_license', 'pan_card', 'profile_selfie'];
+      const docsMap = new Map<string, string>();
+      docs.forEach((d: any) => {
+        const key = String(d.document_type || '')
+          .toLowerCase()
+          .replace('aadhar_card', 'aadhaar_card');
+        docsMap.set(key, String(d.status || '').toLowerCase());
+      });
+      const allMandatoryVerified = mandatoryDocs.every((t) => docsMap.get(t) === 'verified');
+      const anyDocRejected = docs.some((d: any) => String(d.status || '').toLowerCase() === 'rejected');
+      let documentKycStatus = 'PENDING';
+      if (anyDocRejected || onboardingUpper === 'DOCS_REJECTED') {
+        documentKycStatus = 'REJECTED';
+      } else if (
+        allMandatoryVerified ||
+        [
+          'DOCUMENTS_APPROVED',
+          'DOCUMENTS_VERIFIED',
+          'VIDEO_KYC_WAITING',
+          'VIDEO_KYC_RETRYING',
+          'VIDEO_KYC_IN_PROGRESS',
+          'VIDEO_KYC_PENDING_SCHEDULING',
+          'VIDEO_KYC_SCHEDULED',
+          'KYC_VERIFIED',
+          'DRIVING_TEST_INTRO',
+          'DRIVING_TEST_ELIGIBLE',
+          'DRIVING_TEST_IN_PROGRESS',
+          'DRIVING_TEST_SUBMITTED',
+          'DRIVING_TEST_PENDING_APPROVAL',
+          'DRIVING_TEST_RETEST_REQUIRED',
+          'ONBOARDING_COMPLETED',
+          'SUBSCRIPTION_ACTIVE',
+          'ACTIVE',
+        ].includes(onboardingUpper)
+      ) {
+        documentKycStatus = 'APPROVED';
+      }
+
+      // Compute real Video KYC stage status
+      const kycRes = await query(
+        `SELECT status, session_id FROM video_kyc_sessions WHERE driver_id = $1 ORDER BY created_at DESC LIMIT 1`,
+        [driverId]
+      );
+      const latestKyc = kycRes.rows[0];
+      const latestKycStatus = String(latestKyc?.status || '').toUpperCase();
+      let videoKycStageStatus = 'PENDING';
+      if (
+        latestKycStatus === 'COMPLETED' ||
+        [
+          'KYC_VERIFIED',
+          'DRIVING_TEST_INTRO',
+          'DRIVING_TEST_ELIGIBLE',
+          'DRIVING_TEST_IN_PROGRESS',
+          'DRIVING_TEST_SUBMITTED',
+          'DRIVING_TEST_PENDING_APPROVAL',
+          'DRIVING_TEST_RETEST_REQUIRED',
+          'ONBOARDING_COMPLETED',
+          'SUBSCRIPTION_ACTIVE',
+          'ACTIVE',
+        ].includes(onboardingUpper)
+      ) {
+        videoKycStageStatus = 'APPROVED';
+      } else if (latestKycStatus === 'REJECTED') {
+        videoKycStageStatus = 'REJECTED';
+      } else if (
+        ['QUEUED', 'RINGING', 'RETRYING', 'IN_CALL', 'SCHEDULED', 'PENDING_SCHEDULING'].includes(
+          latestKycStatus
+        )
+      ) {
+        videoKycStageStatus = latestKycStatus;
+      }
+
       // Fetch latest driving test session
       const testRes = await query(
         `SELECT * FROM driving_test_sessions WHERE driver_id = $1 ORDER BY created_at DESC LIMIT 1`,
@@ -306,25 +487,43 @@ export class DrivingTestController {
       );
       const latestTest = testRes.rows[0];
 
+      const isFullyCompleted =
+        ['ONBOARDING_COMPLETED', 'SUBSCRIPTION_ACTIVE', 'ACTIVE'].includes(onboardingUpper) &&
+        driver.status === 'active';
+      const isOfflineOnboarded =
+        String(driver.signup_source || '').toLowerCase() === 'offline' && isFullyCompleted;
+
       return res.status(200).json({
         success: true,
         driverId,
+        signupSource: driver.signup_source || null,
+        isOfflineOnboarded,
         onboardingStatus: driver.onboarding_status,
         accountStatus: driver.status,
         stages: {
           registration: { status: 'COMPLETED' },
-          documentKyc: { status: 'APPROVED' },
-          videoKyc: { status: 'APPROVED' },
+          documentKyc: { status: documentKycStatus },
+          videoKyc: {
+            status: isOfflineOnboarded ? 'APPROVED' : videoKycStageStatus,
+            skippedOffline: isOfflineOnboarded && !latestKyc,
+            sessionId: latestKyc?.session_id || null,
+          },
           drivingTest: latestTest
             ? {
+                sessionId: latestTest.id,
                 status: latestTest.status,
                 score: latestTest.drive_score,
                 verdict: latestTest.auto_verdict,
+                scoreBreakdown: DrivingTestController.parseJsonField(latestTest.score_breakdown),
+                infractions: DrivingTestController.parseJsonField(latestTest.infractions_count),
                 adminDecision: latestTest.admin_decision,
+                adminNotes: latestTest.admin_notes,
               }
-            : { status: 'PENDING' },
+            : isOfflineOnboarded
+              ? { status: 'COMPLETED', adminDecision: 'APPROVED', skippedOffline: true }
+              : { status: 'PENDING' },
           finalApproval: {
-            status: driver.onboarding_status === 'ACTIVE' ? 'APPROVED' : latestTest?.admin_decision || 'PENDING',
+            status: isFullyCompleted ? 'APPROVED' : latestTest?.admin_decision || 'PENDING',
           },
         },
       });
@@ -389,6 +588,15 @@ export class DrivingTestController {
 
       // Fetch high-frequency telemetry logs for scrubber
       const telemetry = await DrivingTestRepository.getTelemetryBySession(id);
+      const flaggedEvents = telemetry
+        .filter((t: any) => (t.flagged_event || t.flaggedEvent) && (t.flagged_event || t.flaggedEvent) !== 'NONE')
+        .map((t: any) => ({
+          timestamp: Number(t.timestamp),
+          event: t.flagged_event || t.flaggedEvent,
+          speedKmh: Number(t.speed_kmh ?? t.speedKmh ?? 0),
+          latitude: Number(t.latitude),
+          longitude: Number(t.longitude),
+        }));
 
       return res.status(200).json({
         success: true,
@@ -400,6 +608,7 @@ export class DrivingTestController {
         },
         scrubber: {
           telemetry,
+          flaggedEvents,
           totalPoints: telemetry.length,
         },
       });
@@ -435,18 +644,50 @@ export class DrivingTestController {
       // Update driver table accordingly
       if (decision === 'APPROVED') {
         await query(
-          `UPDATE drivers SET onboarding_status = 'ACTIVE', status = 'active' WHERE id = $1`,
+          `UPDATE drivers SET onboarding_status = 'ONBOARDING_COMPLETED', status = 'active', documents_submitted = true, kyc_status = 'VERIFIED', updated_at = NOW() WHERE id = $1`,
           [session.driver_id]
+        );
+        try {
+          getIO().to(`driver_${session.driver_id}`).emit('ACCOUNT_STATUS_UPDATE', {
+            status: 'active',
+            onboarding_status: 'ONBOARDING_COMPLETED',
+            kyc_status: 'VERIFIED',
+            reason: 'Driving Test Approved',
+            timestamp: new Date().toISOString(),
+          });
+        } catch {
+          // best-effort: activation event failure must not block approval
+        }
+        NotificationService.sendNotificationToDriver(
+          session.driver_id,
+          'Congratulations! Account Activated',
+          'Your driving test is approved and all verification stages are complete. You can now go online and accept rides!',
+          {
+            type: 'ACCOUNT_APPROVED',
+            onboarding_status: 'ONBOARDING_COMPLETED',
+          }
+        ).catch((err: any) => logger.error(`Failed driving test activation notification: ${err?.message}`));
+        EmailService.sendDriverWelcomeEmailIfVerified(session.driver_id).catch((err: any) =>
+          logger.error(`Failed driving test welcome email: ${err?.message}`)
         );
       } else if (decision === 'RETEST_REQUESTED') {
         await query(
-          `UPDATE drivers SET onboarding_status = 'DRIVING_TEST_RETEST_REQUIRED' WHERE id = $1`,
+          `UPDATE drivers SET status = 'pending_verification', onboarding_status = 'DRIVING_TEST_RETEST_REQUIRED', updated_at = NOW() WHERE id = $1`,
           [session.driver_id]
         );
+        NotificationService.sendNotificationToDriver(
+          session.driver_id,
+          'Driving Test Retest Required',
+          notes || 'Please retake your driving assessment test to complete onboarding.',
+          {
+            type: 'DRIVING_TEST_RETEST_REQUIRED',
+            onboarding_status: 'DRIVING_TEST_RETEST_REQUIRED',
+          }
+        ).catch((err: any) => logger.error(`Failed retest notification: ${err?.message}`));
       } else if (decision === 'REJECTED') {
         await query(
-          `UPDATE drivers SET onboarding_status = 'REJECTED', status = 'inactive' WHERE id = $1`,
-          [session.driver_id]
+          `UPDATE drivers SET onboarding_status = 'REJECTED', status = 'rejected', status_reason = $2, updated_at = NOW() WHERE id = $1`,
+          [session.driver_id, notes || 'Driving assessment failed']
         );
       }
 

@@ -96,8 +96,10 @@ export const initCronJobs = () => {
 
     logger.debug('Syncing driver locations from Redis to Postgres...');
     try {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
       const { getRedisClient } = require('./redis');
       const redis = getRedisClient();
+      // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
       const { getClient } = require('./database');
 
       const driverIds = await redis.zrange('driver_locations', 0, -1);
@@ -118,7 +120,6 @@ export const initCronJobs = () => {
           const coord = coordinates[i];
           if (coord) {
             const [lng, lat] = coord;
-            const address = (await redis.hget(`driver_info:${driverId}`, 'address')) || '';
 
             await client.query(
               `
@@ -151,6 +152,23 @@ export const initCronJobs = () => {
     }
   });
 
+  // Driver ride-state reconcile (admin live map): every 30s.
+  // Fixes AVAILABLE / ARRIVING_PICKUP / ON_RIDE drift from trip status writes that bypass the event hook.
+  cron.schedule('*/30 * * * * *', async () => {
+    const lockKey = 'driver_ride_state_reconcile';
+    const hasLock = await acquireLock(lockKey, 25);
+    if (!hasLock) return;
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
+      const { reconcileRideStates } = require('../modules/drivers/driverRideState');
+      await reconcileRideStates();
+    } catch (error) {
+      logger.error('Error in driver ride-state reconcile:', error);
+    } finally {
+      await releaseLock(lockKey);
+    }
+  });
+
   // Stale Driver Cleanup: Every minute
   cron.schedule('* * * * *', async () => {
     const lockKey = 'stale_driver_cleanup_job';
@@ -159,8 +177,10 @@ export const initCronJobs = () => {
 
     logger.debug('Running Stale Driver Cleanup...');
     try {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
       const { getRedisClient } = require('./redis');
       const redis = getRedisClient();
+      // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
       const { getClient } = require('./database');
 
       const onlineDrivers = await redis.smembers('online_drivers');
@@ -259,11 +279,35 @@ export const initCronJobs = () => {
 
     logger.info('Running daily driving test video retention purge...');
     try {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
       const { DrivingTestService } = require('../modules/driving-test/driving-test.service');
       const result = await DrivingTestService.purgeExpiredRecordings();
       logger.info(`Purged ${result.purgedCount} expired driving test recordings (${result.bytesFreed} bytes freed).`);
     } catch (error) {
       logger.error('Error in driving test video retention purge job:', error);
+    } finally {
+      await releaseLock(lockKey);
+    }
+  });
+
+  // Finance reconciliation: Daily at 3 AM (read-only; logs every mismatch at error level)
+  cron.schedule('0 3 * * *', async () => {
+    const lockKey = 'daily_finance_reconciliation';
+    const hasLock = await acquireLock(lockKey, 3600);
+    if (!hasLock) return;
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
+      const { ReconciliationService } = require('../modules/finance/reconciliation.service');
+      const report = await ReconciliationService.runAndLog();
+      if (!report.ok) {
+        notifyAdmin('FINANCE_RECONCILIATION_MISMATCH', {
+          counts: report.counts,
+          issues: report.issues.length,
+          ran_at: report.ran_at,
+        });
+      }
+    } catch (error) {
+      logger.error('Error in finance reconciliation job:', error);
     } finally {
       await releaseLock(lockKey);
     }

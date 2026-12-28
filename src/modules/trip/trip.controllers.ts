@@ -4,14 +4,15 @@ import { successResponse } from '../../shared/errorHandler';
 import { Trip } from './trip.model';
 import { logger } from '../../shared/logger';
 import { cleanUndefined } from '../../utilities/helper';
+import { TripFareService } from '../trip-pricing/tripFare.service';
+import { TripRepository } from './trip.repository';
 import { notifyAdmin } from '../../shared/eventBus';
-import { DriverNotifications, UserNotifications } from '../notifications';
+import { UserNotifications } from '../notifications';
 import { UserRepository } from '../users/user.repository';
 import { DriverRepository } from '../drivers/driver.repository';
 
 import { v4 as uuidv4 } from 'uuid';
-import { RideType, ServiceType, BookingType, TripStatus, CancelBy, CancelReason } from '../../enums/trip.enums';
-import { emitTripUpdate } from '../../sockets/socket';
+import { RideType, ServiceType, BookingType, TripStatus } from '../../enums/trip.enums';
 
 export const TripController = {
   //user-driver
@@ -84,6 +85,7 @@ export const TripController = {
 
       // If live ride, broadcast to nearby drivers (Expanding search)
       if (trip.booking_type === BookingType.LIVE) {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
         const { DriverService } = require('../drivers/driver.service');
         const io = req.app.get('io');
         DriverService.findNearbyDrivers(
@@ -123,6 +125,7 @@ export const TripController = {
 
       // If scheduled ride, broadcast to all eligible drivers (Online & Offline)
       if (trip.booking_type === BookingType.SCHEDULED) {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
         const { TripSchedulerService } = require('./trip-scheduler.service');
         const io = req.app.get('io');
         await TripSchedulerService.broadcastNewScheduledRide(trip, io);
@@ -174,11 +177,14 @@ export const TripController = {
         vehicle_name: req.body.vehicle_name,
       };
 
-      const updateData = cleanUndefined(updateTripData);
+      let updateData = cleanUndefined(updateTripData);
 
       if (!Object.keys(updateData).length) {
         throw { statusCode: 400, message: 'At least one field must be provided to update' };
       }
+
+      // Time-based trips: the server owns the fare and the halt/complete steps
+      updateData = TripFareService.sanitizeGenericUpdate(await TripRepository.findById(id as string), updateData);
 
       const updatedTrip = await TripService.updateTrip(id as string, updateData);
 
@@ -206,7 +212,6 @@ export const TripController = {
   async cancelTrip(req: Request, res: Response) {
     const { id } = req.params;
     const { trip_status, cancel_reason, cancel_by, notes } = req.body;
-    const io = req.app.get('io');
 
     try {
       const trip = await TripService.cancelTrip(
@@ -231,7 +236,12 @@ export const TripController = {
         message: 'Trip cancelled successfully',
         data: trip,
       });
-    } catch (error) {
+    } catch (error: any) {
+      // Rule errors (already finished, not allowed for this party) carry their own status and message.
+      if (error?.statusCode && error.statusCode < 500) {
+        return res.status(error.statusCode).json({ success: false, message: error.message, code: error.code });
+      }
+      logger.error(`cancelTrip error: ${error?.message || error}`);
       return res.status(500).json({ success: false, message: 'Could not cancel trip' });
     }
   },
@@ -436,6 +446,40 @@ export const TripController = {
     }
   },
 
+  // ── Time-based pricing: day halt, resume and fare (authenticated, ownership checked) ──
+
+  async startDayHalt(req: Request, res: Response, next: NextFunction) {
+    try {
+      const key = (req.headers['idempotency-key'] as string) || req.body?.idempotency_key || null;
+      const { trip, halt } = await TripFareService.startHalt(req.params.id as string, (req as any).user, key);
+      notifyAdmin('TRIP_STATUS_UPDATE', { id: trip.trip_id, status: trip.trip_status });
+      return successResponse(res, 200, 'Day halt started', { trip, halt, fare: await TripFareService.view(trip.trip_id!) });
+    } catch (err: any) {
+      logger.error(`startDayHalt error: ${err.message}`);
+      next(err);
+    }
+  },
+
+  async resumeDayHalt(req: Request, res: Response, next: NextFunction) {
+    try {
+      const { trip, halt } = await TripFareService.resumeHalt(req.params.id as string, (req as any).user);
+      notifyAdmin('TRIP_STATUS_UPDATE', { id: trip.trip_id, status: trip.trip_status });
+      return successResponse(res, 200, 'Ride resumed', { trip, halt, fare: await TripFareService.view(trip.trip_id!) });
+    } catch (err: any) {
+      logger.error(`resumeDayHalt error: ${err.message}`);
+      next(err);
+    }
+  },
+
+  async getTripFare(req: Request, res: Response, next: NextFunction) {
+    try {
+      return successResponse(res, 200, 'Trip fare fetched', await TripFareService.view(req.params.id as string, (req as any).user));
+    } catch (err: any) {
+      logger.error(`getTripFare error: ${err.message}`);
+      next(err);
+    }
+  },
+
   async toggleDayHalt(req: Request, res: Response, next: NextFunction) {
     try {
       const { id } = req.params;
@@ -491,6 +535,7 @@ export const TripController = {
       const { driver_id, vehicle_id } = req.body;
       if (!driver_id) throw { statusCode: 400, message: 'driver_id is required for simulation' };
 
+      // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
       const { DriverRepository } = require('../drivers/driver.repository');
       const driver = await DriverRepository.findById(driver_id);
 
@@ -500,6 +545,7 @@ export const TripController = {
 
       // 0. Force Verify for testing if requested
       if (req.body.forceVerify) {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
         const { TripVerificationService } = require('../drivers/trip-verification.service');
         await TripVerificationService.testForceVerifyDriver(driver_id);
         logger.info(`Driver ${driver_id} force verified for scheduled simulation`);
@@ -535,6 +581,7 @@ export const TripController = {
       const trip = await TripService.createTrip(tripData);
 
       // 2. Dispatch FCM specifically to this driver
+      // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
       const { NotificationService } = require('../notifications/notification.service');
 
       await NotificationService.sendNotification(
@@ -578,6 +625,7 @@ export const TripController = {
       const { driver_id, vehicle_id } = req.body;
       if (!driver_id) throw { statusCode: 400, message: 'driver_id is required for simulation' };
 
+      // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
       const { DriverRepository } = require('../drivers/driver.repository');
       const driver = await DriverRepository.findById(driver_id);
 
@@ -587,6 +635,7 @@ export const TripController = {
 
       // 0. Force Verify for testing if requested
       if (req.body.forceVerify) {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
         const { TripVerificationService } = require('../drivers/trip-verification.service');
         await TripVerificationService.testForceVerifyDriver(driver_id);
         logger.info(`Driver ${driver_id} force verified for live simulation`);
@@ -619,6 +668,7 @@ export const TripController = {
       const trip = await TripService.createTrip(tripData);
 
       // 2. Dispatch FCM specifically to this driver
+      // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
       const { NotificationService } = require('../notifications/notification.service');
 
       await NotificationService.sendNotification(
@@ -684,6 +734,7 @@ export const TripController = {
   async getTripLocationHistory(req: Request, res: Response, next: NextFunction) {
     try {
       const { id } = req.params;
+      // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
       const { LocationHistoryRepository } = require('../drivers/locationHistory.repository');
 
       const [points, summary] = await Promise.all([
@@ -736,7 +787,10 @@ export const TripController = {
         message: 'Trip status updated successfully',
         trip,
       });
-    } catch (error) {
+    } catch (error: any) {
+      if (error?.statusCode) {
+        return res.status(error.statusCode).json({ success: false, message: error.message, code: error.code });
+      }
       return res.status(500).json({ success: false, message: 'Could not update trip' });
     }
   },

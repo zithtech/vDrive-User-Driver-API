@@ -4,6 +4,13 @@ import { PaymentRepository } from '../payments/payment.repository';
 import { IRazorpayOrderResponse, IVerifyPaymentRequest } from '../payments/payment.model';
 import { logger } from '../../shared/logger';
 
+/**
+ * Simulated UPI success (client `mock_simulate`, or a locally generated fallback order when Razorpay
+ * order creation failed) never marks a trip paid in production unless explicitly enabled.
+ */
+const simulationAllowed = () =>
+  process.env.PAYMENTS_ALLOW_SIMULATION === 'true' || (process.env.NODE_ENV || 'development') !== 'production';
+
 const razorpay = new Razorpay({
   key_id: process.env.RAZORPAY_KEY_ID as string,
   key_secret: process.env.RAZORPAY_KEY_SECRET as string,
@@ -113,6 +120,7 @@ export const PaymentService = {
         // Find driverId associated with this order
         const order = await PaymentRepository.getOrder(razorpay_order_id);
         if (order && order.driver_id) {
+          // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
           const { DriverService } = require('../drivers/driver.service');
           await DriverService.updateDriver(order.driver_id, {
             onboarding_status: 'ACTIVE',
@@ -135,72 +143,22 @@ export const PaymentService = {
     }
   },
 
-  async verifyWalletTopupSignature(data: IVerifyPaymentRequest & { driverId: string; amount: number }): Promise<boolean> {
-    try {
-      const { razorpay_order_id, razorpay_payment_id, razorpay_signature, driverId, amount } = data;
-      const secret = process.env.RAZORPAY_KEY_SECRET as string;
-
-      const generated_signature = crypto
-        .createHmac('sha256', secret)
-        .update(razorpay_order_id + '|' + razorpay_payment_id)
-        .digest('hex');
-
-      if (generated_signature === razorpay_signature) {
-        const { DriverRepository } = require('../drivers/driver.repository');
-        
-        // Prevent duplicate processing
-        const { query } = require('../../shared/database');
-        const existing = await query('SELECT id FROM driver_wallet_transactions WHERE reference_id = $1', [razorpay_order_id]);
-        if (existing.rows.length > 0) {
-          logger.info(`Wallet topup already processed for order: ${razorpay_order_id}`);
-          return true;
-        }
-
-        let paymentMethodStr = 'Razorpay';
-        try {
-          const payment = await razorpay.payments.fetch(razorpay_payment_id);
-          if (payment) {
-            if (payment.method === 'upi') {
-              let appName = 'UPI';
-              if (payment.vpa) {
-                const vpa = payment.vpa.toLowerCase();
-                if (vpa.includes('@ybl') || vpa.includes('@ibl')) appName = 'PhonePe';
-                else if (vpa.includes('@ok') || vpa.includes('@gpay')) appName = 'Google Pay';
-                else if (vpa.includes('@paytm')) appName = 'Paytm';
-                else if (vpa.includes('@amazon')) appName = 'Amazon Pay';
-              }
-              paymentMethodStr = `UPI • ${appName}`;
-            } else if (payment.method === 'card') {
-              paymentMethodStr = 'Card';
-            } else if (payment.method === 'netbanking') {
-              paymentMethodStr = `Netbanking • ${payment.bank || 'Bank'}`;
-            } else if (payment.method === 'wallet') {
-              paymentMethodStr = `Wallet • ${payment.wallet || 'App'}`;
-            } else {
-              paymentMethodStr = payment.method || 'Razorpay';
-            }
-          }
-        } catch (e: any) {
-          logger.error(`Error fetching payment details from Razorpay: ${e.message}`);
-        }
-
-        // Add to wallet
-        await DriverRepository.addToWallet(
-          driverId,
-          amount,
-          'TOPUP',
-          `Topup via ${paymentMethodStr} [${razorpay_order_id}][${razorpay_payment_id}]`,
-          undefined,
-          razorpay_order_id
-        );
-
-        return true;
-      }
-      return false;
-    } catch (error) {
-      logger.error(`Service Error (verifyWalletTopupSignature): ${error}`);
-      throw error;
+  /** Human label for a Razorpay payment, e.g. "UPI • PhonePe", for ledger descriptions. */
+  describePaymentMethod(payment: any): string {
+    if (!payment) return 'Razorpay';
+    if (payment.method === 'upi') {
+      let appName = 'UPI';
+      const vpa = String(payment.vpa || '').toLowerCase();
+      if (vpa.includes('@ybl') || vpa.includes('@ibl')) appName = 'PhonePe';
+      else if (vpa.includes('@ok') || vpa.includes('@gpay')) appName = 'Google Pay';
+      else if (vpa.includes('@paytm')) appName = 'Paytm';
+      else if (vpa.includes('@amazon')) appName = 'Amazon Pay';
+      return `UPI • ${appName}`;
     }
+    if (payment.method === 'card') return 'Card';
+    if (payment.method === 'netbanking') return `Netbanking • ${payment.bank || 'Bank'}`;
+    if (payment.method === 'wallet') return `Wallet • ${payment.wallet || 'App'}`;
+    return payment.method || 'Razorpay';
   },
 
   async createUPIOrder(params: {
@@ -308,14 +266,38 @@ export const PaymentService = {
 
       // 2. Allow simulated success in sandbox/test if requested or fallback test order
       if (!isPaid && (mock_simulate || order_id.startsWith('order_upi_'))) {
-        isPaid = true;
-        paymentId = `pay_sim_${Date.now()}`;
+        if (simulationAllowed()) {
+          isPaid = true;
+          paymentId = `pay_sim_${Date.now()}`;
+        } else {
+          logger.warn(`⚠️ Simulated UPI success refused in production (order ${order_id}, trip ${trip_id || '-'})`);
+        }
+      }
+
+      // 3. Time-based trips: the captured amount must cover the server fare; the app's amount is ignored
+      if (isPaid && trip_id) {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
+        const { TripFareRepository } = require('../trip-pricing/tripFare.repository');
+        const trip = await TripFareRepository.findTrip(trip_id).catch(() => null);
+        if (trip?.pricing_model === 'time_based') {
+          const due = Number(trip.total_fare ?? 0);
+          if (paymentId?.startsWith('pay_sim_')) paidAmount = due;
+          if (Math.round(paidAmount * 100) < Math.round(due * 100)) {
+            logger.warn(`⚠️ UPI payment ₹${paidAmount} is less than trip ${trip_id} fare ₹${due}; not marking paid`);
+            return {
+              success: false,
+              status: 'PENDING',
+              message: `Received ₹${paidAmount.toFixed(2)} but the fare is ₹${due.toFixed(2)}. Please contact support.`,
+            };
+          }
+        }
       }
 
       if (isPaid) {
         // Update trip in database if trip_id is provided
         if (trip_id) {
           try {
+            // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
             const { TripRepository } = require('../trip/trip.repository');
             await TripRepository.updateTrip(
               trip_id,

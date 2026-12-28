@@ -1,4 +1,5 @@
 // src/modules/users/user.service.ts
+import { publicUser } from '../users/publicUser';
 import { query } from '../../shared/database';
 import { AuthRepository } from './auth.repository';
 import { DriverRepository } from '../drivers/driver.repository';
@@ -133,7 +134,6 @@ export const AuthService = {
   }): Promise<{ expiresIn: number; userexists: boolean; userData: any; otp: any }> {
     const {
       otpExpiryTime: TTL,
-      maxAttempts: MaxAttempt,
       otpRequestLimit,
       otpRequestWindow,
       otpBlockDuration,
@@ -236,7 +236,6 @@ export const AuthService = {
               message: 'Account is active on another device. Log out from that device?',
             };
           }
-          const oldDeviceId = activeSession.device_id;
         }
       }
 
@@ -456,7 +455,7 @@ export const AuthService = {
                 }
               )
               .catch((err) => logger.error(`Webhook trigger failed: ${err.message}`));
-          } catch (e) {
+          } catch {
             // Ignore
           }
         }
@@ -534,6 +533,7 @@ export const AuthService = {
             const lastActive = new Date(lastSessionResult.rows[0].last_active);
             const daysSinceLastActive = (Date.now() - lastActive.getTime()) / (1000 * 60 * 60 * 24);
             if (daysSinceLastActive > 7) {
+              // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
               const { notificationService } = require('../../services/notificationService');
               notificationService
                 .sendNotification(
@@ -702,7 +702,8 @@ export const AuthService = {
 
   async getMe(userId: string): Promise<User | null> {
     const user = await UserRepository.findById(userId, UserStatus.ACTIVE);
-    if (user) return user;
+    // The app's own profile: never the password, OTP, wallet PIN hash or push token.
+    if (user) return publicUser(user);
 
     const driver = await DriverRepository.findById(userId);
     if (driver) {

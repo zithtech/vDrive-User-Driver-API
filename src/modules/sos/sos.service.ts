@@ -8,6 +8,18 @@ import { UserRepository } from '../users/user.repository';
 import { TripRepository } from '../trip/trip.repository';
 import { UserStatus } from '../../enums/user.enums';
 import { DriverNotifications, UserNotifications } from '../notifications';
+import { SosActorType } from './sos.constants';
+
+const httpError = (statusCode: number, message: string) => Object.assign(new Error(message), { statusCode });
+
+/** Never let audit logging break the SOS flow itself. */
+const safeLog = async (...args: Parameters<typeof SosRepository.addLog>) => {
+  try {
+    await SosRepository.addLog(...args);
+  } catch (error) {
+    logger.error(`Failed to write SOS log (${args[3]}) for SOS ${args[0]}:`, error);
+  }
+};
 
 export class SosService {
   static async triggerSos(user_id: string, user_type: 'driver' | 'customer', trip_id?: string) {
@@ -30,6 +42,7 @@ export class SosService {
 
       // 3. Create new SOS event
       sosEvent = await SosRepository.createSosEvent(user_id, user_type, associatedTripId);
+      await safeLog(sosEvent.id, user_type, user_id, 'TRIGGERED', null, associatedTripId ? { trip_id: associatedTripId } : null);
     }
 
     if (!sosEvent) {
@@ -93,8 +106,16 @@ export class SosService {
     // Fetch trusted contacts from DB for the SOS user
     const trustedContacts = await SosRepository.getTrustedContacts(user_id, user_type);
 
+    let acknowledgedByName: string | null = null;
+    try {
+      acknowledgedByName = await SosRepository.getAdminName(sosEvent.acknowledged_by);
+    } catch (error) {
+      logger.error('Failed to look up SOS handler name:', error);
+    }
+
     const enrichedData = {
       ...sosEvent,
+      acknowledged_by_name: acknowledgedByName,
       user: enrichedUserData,
       trip: trip
         ? {
@@ -200,18 +221,68 @@ export class SosService {
     }
   }
 
-  static async resolveSos(sos_id: string) {
+  /**
+   * Resolve an alert.
+   * - Admins (via the Admin Backend) record the reason, what they did and notes.
+   * - The driver/rider who raised it can cancel it from the app.
+   */
+  static async resolveSos(
+    sos_id: string,
+    actor: { type: SosActorType; id: string | null },
+    details: { reason?: string | null; actions_taken?: string[] | null; resolution_notes?: string | null } = {}
+  ) {
     const sosEvent = await SosRepository.findById(sos_id);
     if (!sosEvent) {
       logger.warn(`Attempted to resolve non-existent SOS event: ${sos_id}`);
-      return;
+      throw httpError(404, 'SOS alert not found');
+    }
+    if (actor.type !== 'admin') {
+      if (String(sosEvent.user_id) !== String(actor.id)) {
+        throw httpError(403, 'You can only cancel your own SOS alert');
+      }
+      actor = { ...actor, type: sosEvent.user_type };
+    }
+    if (sosEvent.status === 'RESOLVED') {
+      // The app's own "I'm safe" after an admin already closed it is not an error.
+      if (actor.type !== 'admin') return sosEvent;
+      const by = await SosRepository.getAdminName(sosEvent.resolved_by).catch(() => null);
+      throw httpError(409, by ? `This SOS was already resolved by ${by}` : 'This SOS is already resolved');
     }
 
-    await SosRepository.resolveSosEvent(sos_id);
+    const resolved = await SosRepository.resolveSosEvent(sos_id, {
+      resolved_by: actor.id,
+      resolved_by_type: actor.type,
+      reason: details.reason,
+      actions_taken: details.actions_taken,
+      resolution_notes: details.resolution_notes,
+    });
+    if (!resolved) {
+      // Someone else resolved it between our read and write.
+      if (actor.type !== 'admin') return sosEvent;
+      throw httpError(409, 'This SOS is already resolved');
+    }
+
+    await safeLog(
+      sos_id,
+      actor.type,
+      actor.id,
+      actor.type === 'admin' ? 'RESOLVED' : 'CANCELLED',
+      details.resolution_notes || null,
+      actor.type === 'admin' ? { reason: details.reason, actions_taken: details.actions_taken || [] } : null
+    );
+
+    const resolvedByName = actor.type === 'admin' ? await SosRepository.getAdminName(actor.id).catch(() => null) : null;
+    const payload = {
+      sos_id,
+      resolved_by: actor.id,
+      resolved_by_type: actor.type,
+      resolved_by_name: resolvedByName,
+      reason: resolved.reason,
+    };
 
     // Notify all parties using safe helpers (won't throw if socket not ready)
     emitToAll('sos_resolved', { sos_id });
-    emitToRoom('admins', 'admin_sos_resolved', { sos_id });
+    emitToRoom('admins', 'admin_sos_resolved', payload);
 
     // Notify the user/driver via FCM
     try {
@@ -232,10 +303,76 @@ export class SosService {
 
     // Notify Admin Backend
     try {
-      await this.sendWebhookWithRetry('SOS_RESOLVED', 'SOS alert has been resolved.', { sos_id });
+      await this.sendWebhookWithRetry('SOS_RESOLVED', 'SOS alert has been resolved.', payload);
     } catch (error) {
       logger.error('Failed to send SOS resolve webhook:', error);
     }
+
+    return resolved;
+  }
+
+  /**
+   * An admin takes responsibility for an alert ("I'm handling this").
+   * If another admin already has it, pass takeOver=true to take it over.
+   */
+  static async acknowledgeSos(sos_id: string, adminId: string, takeOver = false) {
+    const sosEvent = await SosRepository.findById(sos_id);
+    if (!sosEvent) throw httpError(404, 'SOS alert not found');
+    if (sosEvent.status === 'RESOLVED') throw httpError(409, 'This SOS is already resolved');
+
+    const previous = sosEvent.acknowledged_by || null;
+    if (previous && previous === String(adminId)) return this.getHandling(sos_id);
+    if (previous && !takeOver) {
+      const name = await SosRepository.getAdminName(previous);
+      throw httpError(409, `${name || 'Another admin'} is already handling this SOS`);
+    }
+
+    const updated = await SosRepository.acknowledgeSosEvent(sos_id, adminId);
+    if (!updated) throw httpError(409, 'This SOS is already resolved');
+
+    await safeLog(sos_id, 'admin', adminId, previous ? 'TAKEN_OVER' : 'ACKNOWLEDGED', null, previous ? { previous_admin_id: previous } : null);
+    return this.emitSosUpdate(sos_id);
+  }
+
+  /** Add a progress note to an alert's timeline. */
+  static async addNote(sos_id: string, adminId: string, note: string) {
+    const sosEvent = await SosRepository.findById(sos_id);
+    if (!sosEvent) throw httpError(404, 'SOS alert not found');
+    await SosRepository.addLog(sos_id, 'admin', adminId, 'NOTE', note);
+    return this.emitSosUpdate(sos_id);
+  }
+
+  static async getLogs(sos_id: string) {
+    const sosEvent = await SosRepository.findById(sos_id);
+    if (!sosEvent) throw httpError(404, 'SOS alert not found');
+    return SosRepository.getLogs(sos_id);
+  }
+
+  /** Who is handling an alert + its timeline. */
+  private static async getHandling(sos_id: string) {
+    const sosEvent = await SosRepository.findById(sos_id);
+    const [acknowledged_by_name, logs] = await Promise.all([
+      SosRepository.getAdminName(sosEvent?.acknowledged_by),
+      SosRepository.getLogs(sos_id),
+    ]);
+    return {
+      sos_id,
+      acknowledged_by: sosEvent?.acknowledged_by || null,
+      acknowledged_by_name,
+      acknowledged_at: sosEvent?.acknowledged_at || null,
+      logs,
+    };
+  }
+
+  /** Tell every admin screen that an alert's handling changed. */
+  private static async emitSosUpdate(sos_id: string) {
+    const handling = await this.getHandling(sos_id);
+    emitToRoom('admins', 'admin_sos_updated', handling);
+    // Don't make the admin wait for webhook retries.
+    this.sendWebhookWithRetry('SOS_UPDATED', 'SOS handling updated', handling).catch((error) =>
+      logger.error('Failed to send SOS update webhook:', error)
+    );
+    return handling;
   }
 
   static async getSosHistory(filters?: { status?: string; user_type?: string; from_date?: string; to_date?: string }, page: number = 1, limit: number = 20) {

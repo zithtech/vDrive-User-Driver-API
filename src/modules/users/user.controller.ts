@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import { UserService } from './user.service';
 import { successResponse } from '../../shared/errorHandler';
+import { publicUser, publicUsers } from './publicUser';
 import { User } from './user.model';
 import { OnboardingStatus, UserStatus } from '../../enums/user.enums';
 import { logger } from '../../shared/logger';
@@ -8,7 +9,8 @@ import { cleanUndefined, formFullName, generateOTP } from '../../utilities/helpe
 import { UserRepository } from './user.repository';
 import { notifyAdmin } from '../../shared/eventBus';
 import { EmailService } from '../email/email.service';
-import { S3Service, s3Service } from '../s3/s3.service';
+import { s3Service } from '../s3/s3.service';
+import { createTopupOrder, verifyTopupPayment, isDuplicateCredit } from '../../shared/razorpayTopup';
 
 export const UserController = {
   async getUsers(req: Request, res: Response, next: NextFunction) {
@@ -21,7 +23,7 @@ export const UserController = {
       const totalPages = Math.ceil(total / limit);
 
       return successResponse(res, 200, 'Users fetched successfully', {
-        users,
+        users: publicUsers(users),
         pagination: {
           page,
           limit,
@@ -38,7 +40,7 @@ export const UserController = {
   async getUserById(req: Request, res: Response, next: NextFunction) {
     try {
       const user = await UserService.getUserById(req.params.id as string);
-      return successResponse(res, 200, 'User fetched successfully', user);
+      return successResponse(res, 200, 'User fetched successfully', publicUser(user));
     } catch (err: any) {
       logger.error(`getUserById error: ${err.message}`);
       next(err);
@@ -76,7 +78,7 @@ export const UserController = {
         gender: user.gender,
         role: user.role || 'user',
       });
-      return successResponse(res, 200, 'User created successfully', user);
+      return successResponse(res, 200, 'User created successfully', publicUser(user));
     } catch (err: any) {
       logger.error(`createUser error: ${err.message}`);
       next(err);
@@ -129,7 +131,7 @@ export const UserController = {
         ).catch((err) => logger.error(`Welcome email failed for ${updateData.email}: ${err}`));
       }
 
-      return successResponse(res, 200, 'User updated successfully', updatedUser);
+      return successResponse(res, 200, 'User updated successfully', publicUser(updatedUser));
     } catch (err: any) {
       logger.error(`updateUser error: ${err.message}`);
       next(err);
@@ -139,7 +141,7 @@ export const UserController = {
   async deleteUser(req: Request, res: Response, next: NextFunction) {
     try {
       const user = await UserService.deleteUser(req.params.id as string);
-      return successResponse(res, 200, 'User deleted successfully', user);
+      return successResponse(res, 200, 'User deleted successfully', publicUser(user));
     } catch (err: any) {
       logger.error(`deleteUser error: ${err.message}`);
       next(err);
@@ -151,7 +153,7 @@ export const UserController = {
       const { id } = req.params;
       const { notes } = req.body;
       const user = await UserService.blockUser(id as string, notes);
-      return successResponse(res, 200, 'User blocked successfully', user);
+      return successResponse(res, 200, 'User blocked successfully', publicUser(user));
     } catch (err: any) {
       logger.error(`blockUser error: ${err.message}`);
       next(err);
@@ -161,7 +163,7 @@ export const UserController = {
   async unblockUser(req: Request, res: Response, next: NextFunction) {
     try {
       const user = await UserService.unblockUser(req.params.id as string);
-      return successResponse(res, 200, 'User unblocked successfully', user);
+      return successResponse(res, 200, 'User unblocked successfully', publicUser(user));
     } catch (err: any) {
       logger.error(`unblockUser error: ${err.message}`);
       next(err);
@@ -173,7 +175,7 @@ export const UserController = {
       const { id } = req.params;
       const { notes } = req.body;
       const user = await UserService.disableUser(id as string, notes);
-      return successResponse(res, 200, 'User disabled successfully', user);
+      return successResponse(res, 200, 'User disabled successfully', publicUser(user));
     } catch (err: any) {
       logger.error(`disableUser error: ${err.message}`);
       next(err);
@@ -183,7 +185,7 @@ export const UserController = {
   async enableUser(req: Request, res: Response, next: NextFunction) {
     try {
       const user = await UserService.enableUser(req.params.id as string);
-      return successResponse(res, 200, 'User enabled successfully', user);
+      return successResponse(res, 200, 'User enabled successfully', publicUser(user));
     } catch (err: any) {
       logger.error(`enableUser error: ${err.message}`);
       next(err);
@@ -195,7 +197,7 @@ export const UserController = {
       const { id } = req.params;
       const { notes } = req.body;
       const user = await UserService.suspendUser(id as string, notes);
-      return successResponse(res, 200, 'User suspended successfully', user);
+      return successResponse(res, 200, 'User suspended successfully', publicUser(user));
     } catch (err: any) {
       logger.error(`suspendUser error: ${err.message}`);
       next(err);
@@ -205,7 +207,7 @@ export const UserController = {
   async unsuspendUser(req: Request, res: Response, next: NextFunction) {
     try {
       const user = await UserService.unsuspendUser(req.params.id as string);
-      return successResponse(res, 200, 'User unsuspended successfully', user);
+      return successResponse(res, 200, 'User unsuspended successfully', publicUser(user));
     } catch (err: any) {
       logger.error(`unsuspendUser error: ${err.message}`);
       next(err);
@@ -222,7 +224,7 @@ export const UserController = {
       const totalPages = Math.ceil(total / limit);
 
       return successResponse(res, 200, 'Users searched successfully', {
-        users,
+        users: publicUsers(users),
         pagination: {
           page,
           limit,
@@ -242,7 +244,7 @@ export const UserController = {
     try {
       await UserRepository.updateFcmToken(userId, fcmToken);
       res.status(200).json({ status: 'success', message: 'Token updated' });
-    } catch (error) {
+    } catch {
       res.status(500).json({ status: 'error', message: 'Database update failed' });
     }
   },
@@ -326,22 +328,12 @@ export const UserController = {
   async createWalletTopupOrder(req: Request, res: Response, next: NextFunction) {
     try {
       const userId = req.params.id as string;
-      const { amount } = req.body;
-      if (!amount || Number(amount) <= 0) throw new Error('Invalid amount');
-
-      const Razorpay = require('razorpay');
-      const razorpay = new Razorpay({
-        key_id: process.env.RAZORPAY_KEY_ID,
-        key_secret: process.env.RAZORPAY_KEY_SECRET,
+      const order = await createTopupOrder({
+        ownerId: userId,
+        purpose: 'CUSTOMER_WALLET_TOPUP',
+        amountRupees: Number(req.body?.amount),
+        receiptPrefix: 'uwallet',
       });
-
-      const options = {
-        amount: Math.round(Number(amount) * 100),
-        currency: 'INR',
-        receipt: `uwallet_${userId.substring(0, 8)}_${Date.now()}`,
-      };
-
-      const order = await razorpay.orders.create(options);
       return successResponse(res, 200, 'Order created successfully', order);
     } catch (err) {
       next(err);
@@ -351,40 +343,46 @@ export const UserController = {
   async verifyWalletTopupPayment(req: Request, res: Response, next: NextFunction) {
     try {
       const userId = req.params.id as string;
-      const { razorpay_order_id, razorpay_payment_id, razorpay_signature, amount } = req.body;
+      const { razorpay_order_id, razorpay_payment_id, razorpay_signature } = req.body;
 
-      const crypto = require('crypto');
-      const secret = process.env.RAZORPAY_KEY_SECRET as string;
-      const generated_signature = crypto
-        .createHmac('sha256', secret)
-        .update(razorpay_order_id + '|' + razorpay_payment_id)
-        .digest('hex');
+      // The amount credited comes from Razorpay; any `amount` in the body is ignored.
+      const result = await verifyTopupPayment({
+        ownerId: userId,
+        purpose: 'CUSTOMER_WALLET_TOPUP',
+        orderId: razorpay_order_id,
+        paymentId: razorpay_payment_id,
+        signature: razorpay_signature,
+      });
 
-      if (generated_signature !== razorpay_signature) {
-        return res.status(400).json({ success: false, message: 'Invalid payment signature' });
+      if (result.status === 'PENDING') {
+        return successResponse(res, 202, 'Payment is being confirmed. Your wallet will update shortly.', {
+          success: false,
+          pending: true,
+        });
       }
 
-      // Prevent duplicate processing
-      const { query: dbQuery } = require('../../shared/database');
-      const existing = await dbQuery(
-        'SELECT id FROM user_wallet_transactions WHERE reference_id = $1',
-        [razorpay_order_id]
-      );
-      if (existing.rows.length > 0) {
-        logger.info(`User wallet topup already processed for order: ${razorpay_order_id}`);
-        return successResponse(res, 200, 'Payment already processed', { success: true });
+      try {
+        await UserRepository.addToWallet(
+          userId,
+          result.amountRupees,
+          'WALLET_TOPUP',
+          `Top-up via Razorpay: ${razorpay_order_id}`,
+          undefined,
+          razorpay_order_id
+        );
+      } catch (err) {
+        // Unique index on the order id: a retry or double tap never credits twice.
+        if (isDuplicateCredit(err)) {
+          logger.info(`User wallet topup already processed for order: ${razorpay_order_id}`);
+          return successResponse(res, 200, 'Payment already processed', { success: true });
+        }
+        throw err;
       }
 
-      await UserRepository.addToWallet(
-        userId,
-        Number(amount),
-        'WALLET_TOPUP',
-        `Top-up via Razorpay: ${razorpay_order_id}`,
-        undefined,
-        razorpay_order_id
-      );
-
-      return successResponse(res, 200, 'Payment verified and wallet credited', { success: true });
+      return successResponse(res, 200, 'Payment verified and wallet credited', {
+        success: true,
+        amount: result.amountRupees,
+      });
     } catch (err) {
       next(err);
     }
@@ -412,11 +410,15 @@ export const UserController = {
         });
       }
 
+      // ride_id is a UUID column: tag the ledger row only when trip_id is one.
+      const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(trip_id || ''));
       await UserRepository.deductFromWallet(
         userId,
         Number(amount),
         'TRIP_PAYMENT',
-        description || `Trip payment (ID: ${trip_id})`
+        description || `Trip payment (ID: ${trip_id})`,
+        undefined,
+        { source: 'TRIP_PAYMENT', rideId: isUuid ? trip_id : null }
       );
 
       return successResponse(res, 200, 'Trip payment via wallet successful', { success: true });

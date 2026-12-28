@@ -3,6 +3,7 @@ import { query, getClient } from '../../shared/database';
 import { User } from './user.model';
 import { generateOTP } from '../../utilities/helper';
 import { logger } from '../../shared/logger';
+import { LedgerOptions, ledgerValues } from '../../shared/walletLedger';
 
 export const UserRepository = {
   async findAllWithFilters(
@@ -40,34 +41,30 @@ export const UserRepository = {
   },
 
   async createUser(data: User): Promise<User | null> {
-    try {
-      const firstName = data.first_name?.trim() ?? '';
-      const lastName = data.last_name?.trim() ?? '';
-      const fullName =
-        data.full_name?.trim() || [firstName, lastName].filter(Boolean).join(' ');
+    const firstName = data.first_name?.trim() ?? '';
+    const lastName = data.last_name?.trim() ?? '';
+    const fullName =
+      data.full_name?.trim() || [firstName, lastName].filter(Boolean).join(' ');
 
-      const result = await query(
-        `INSERT INTO users (first_name, last_name, full_name, phone_number, alternate_contact, role, gender, date_of_birth, status, email, device_id, onboarding_status, otp, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NOW(), NOW()) RETURNING *;`,
-        [
-          firstName,
-          lastName,
-          fullName,
-          data.phone_number?.trim() ?? '',
-          data.alternate_contact?.trim() || null,
-          data.role || 'customer',
-          data.gender || null,
-          data.date_of_birth || null,
-          data.status || 'active',
-          data.email?.trim() ? data.email.trim().toLowerCase() : null,
-          data.device_id?.trim() || null,
-          data.onboarding_status || 'phone_verified',
-          data.otp || generateOTP(),
-        ]
-      );
-      return result.rows[0] || null;
-    } catch (error) {
-      throw error;
-    }
+    const result = await query(
+      `INSERT INTO users (first_name, last_name, full_name, phone_number, alternate_contact, role, gender, date_of_birth, status, email, device_id, onboarding_status, otp, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NOW(), NOW()) RETURNING *;`,
+      [
+        firstName,
+        lastName,
+        fullName,
+        data.phone_number?.trim() ?? '',
+        data.alternate_contact?.trim() || null,
+        data.role || 'customer',
+        data.gender || null,
+        data.date_of_birth || null,
+        data.status || 'active',
+        data.email?.trim() ? data.email.trim().toLowerCase() : null,
+        data.device_id?.trim() || null,
+        data.onboarding_status || 'phone_verified',
+        data.otp || generateOTP(),
+      ]
+    );
+    return result.rows[0] || null;
   },
 
   async updateUser(id: string, setQuery: string, values: any[]): Promise<User | null> {
@@ -147,7 +144,8 @@ export const UserRepository = {
     type: string,
     description: string,
     externalClient?: any,
-    referenceId?: string
+    referenceId?: string,
+    opts?: LedgerOptions
   ): Promise<void> {
     const client = externalClient || (await getClient());
     const shouldRelease = !externalClient;
@@ -156,6 +154,7 @@ export const UserRepository = {
     try {
       if (shouldTransact) await client.query('BEGIN');
 
+      // Balances before/after are computed by Postgres in NUMERIC, never in JS floats.
       const updateSql = `
         INSERT INTO user_wallets (user_id, balance, created_at, updated_at)
         VALUES ($2, $1, NOW(), NOW())
@@ -163,8 +162,10 @@ export const UserRepository = {
         DO UPDATE SET 
             balance = user_wallets.balance + EXCLUDED.balance,
             updated_at = NOW()
+        RETURNING balance AS balance_after, balance - $1::numeric AS balance_before
       `;
-      await client.query(updateSql, [amount, userId]);
+      const balances = await client.query(updateSql, [amount, userId]);
+      const { balance_before, balance_after } = balances.rows[0];
 
       const syncSql = `
         UPDATE users
@@ -174,10 +175,21 @@ export const UserRepository = {
       await client.query(syncSql, [amount, userId]);
 
       const usageSql = `
-        INSERT INTO user_wallet_transactions (user_id, amount, transaction_type, description, reference_id, created_at)
-        VALUES ($1, $2, $3, $4, $5, NOW())
+        INSERT INTO user_wallet_transactions
+          (user_id, amount, transaction_type, description, reference_id, balance_before, balance_after,
+           source, ride_id, idempotency_key, admin_id, metadata, status, created_at)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NOW())
       `;
-      await client.query(usageSql, [userId, amount, type, description, referenceId || null]);
+      await client.query(usageSql, [
+        userId,
+        amount,
+        type,
+        description,
+        referenceId || null,
+        balance_before,
+        balance_after,
+        ...ledgerValues(opts, type),
+      ]);
 
       if (shouldTransact) await client.query('COMMIT');
     } catch (error) {
@@ -194,7 +206,8 @@ export const UserRepository = {
     amount: number,
     type: string,
     description: string,
-    externalClient?: any
+    externalClient?: any,
+    opts?: LedgerOptions
   ): Promise<void> {
     const client = externalClient || (await getClient());
     const shouldRelease = !externalClient;
@@ -208,12 +221,14 @@ export const UserRepository = {
         SET balance = balance - $1,
             updated_at = NOW() 
         WHERE user_id = $2 AND balance >= $1
+        RETURNING balance AS balance_after, balance + $1::numeric AS balance_before
       `;
       const result = await client.query(updateSql, [amount, userId]);
 
       if (result.rowCount === 0) {
         throw new Error('Insufficient wallet balance');
       }
+      const { balance_before, balance_after } = result.rows[0];
 
       const syncSql = `
         UPDATE users
@@ -223,15 +238,26 @@ export const UserRepository = {
       await client.query(syncSql, [amount, userId]);
 
       const usageSql = `
-        INSERT INTO user_wallet_transactions (user_id, amount, transaction_type, description, created_at)
-        VALUES ($1, $2, $3, $4, NOW())
+        INSERT INTO user_wallet_transactions
+          (user_id, amount, transaction_type, description, balance_before, balance_after,
+           source, ride_id, idempotency_key, admin_id, metadata, status, created_at)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NOW())
       `;
-      await client.query(usageSql, [userId, -amount, type, description]);
+      await client.query(usageSql, [
+        userId,
+        -amount,
+        type,
+        description,
+        balance_before,
+        balance_after,
+        ...ledgerValues(opts, type),
+      ]);
 
       if (shouldTransact) await client.query('COMMIT');
 
       // Trigger auto-reload asynchronously to not block the main flow
       try {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
         const { WalletService } = require('../wallet/wallet.service');
         const balanceResult = await client.query('SELECT wallet_balance FROM users WHERE id = $1', [
           userId,

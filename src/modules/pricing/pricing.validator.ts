@@ -30,5 +30,12 @@ export const PricingValidation = {
     time: Joi.string()
       .pattern(/^([01]\d|2[0-3]):([0-5]\d)(:([0-5]\d))?$/)
       .optional(),
-  }),
+    // Optional coordinates: let the server route the trip (time-based pricing). Send both of a pair.
+    pickup_lat: Joi.number().min(-90).max(90).optional(),
+    pickup_lng: Joi.number().min(-180).max(180).optional(),
+    drop_lat: Joi.number().min(-90).max(90).optional(),
+    drop_lng: Joi.number().min(-180).max(180).optional(),
+  })
+    .and('pickup_lat', 'pickup_lng')
+    .and('drop_lat', 'drop_lng'),
 };

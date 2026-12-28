@@ -2,16 +2,25 @@ import { Router } from 'express';
 import { UserController } from './user.controller';
 import { UserValidation } from './user.validator';
 import { validateBody, validateParams, validateQuery } from '../../utilities/helper';
-import driverDocumentsRoutes from '../drivers/driver-documents.routes';
+import { adminOnly, requireSelf, requireSelfOrAdmin } from '../../shared/requireSelf';
 
 const router = Router();
 
-router.get('/', UserController.getUsers);
+// Every app user (rider or driver) can log in here, so each route says who may use it:
+// the account's owner (or an admin), or admins only.
+const ownAccount = requireSelfOrAdmin('id', 'customer');
+const ownDocuments = requireSelfOrAdmin('userid', 'customer');
 
-router.get('/:id', validateParams(UserValidation.idValidation), UserController.getUserById);
+router.get('/', adminOnly, UserController.getUsers);
+
+// Before '/:id', which would otherwise take "search" as an id.
+router.get('/search', adminOnly, validateQuery(UserValidation.searchValidation), UserController.searchUsers);
+
+router.get('/:id', validateParams(UserValidation.idValidation), ownAccount, UserController.getUserById);
 
 router.post(
   '/add-user',
+  adminOnly,
   validateBody(UserValidation.createUserValidation),
   UserController.createUser
 );
@@ -19,6 +28,7 @@ router.post(
 router.patch(
   '/update/:id',
   validateParams(UserValidation.idValidation),
+  ownAccount,
   validateBody(UserValidation.updateUserValidation),
   UserController.updateUser
 );
@@ -30,64 +40,71 @@ router.patch(
   UserController.updateUser
 );
 
-router.delete('/:id', validateParams(UserValidation.idValidation), UserController.deleteUser);
+router.delete('/:id', validateParams(UserValidation.idValidation), ownAccount, UserController.deleteUser);
 
-router.patch('/block/:id', validateParams(UserValidation.idValidation), UserController.blockUser);
+router.patch('/block/:id', adminOnly, validateParams(UserValidation.idValidation), UserController.blockUser);
 
 router.patch(
   '/unblock/:id',
+  adminOnly,
   validateParams(UserValidation.idValidation),
   UserController.unblockUser
 );
 
 router.patch(
   '/disable/:id',
+  adminOnly,
   validateParams(UserValidation.idValidation),
   UserController.disableUser
 );
 
-router.patch('/enable/:id', validateParams(UserValidation.idValidation), UserController.enableUser);
+router.patch('/enable/:id', adminOnly, validateParams(UserValidation.idValidation), UserController.enableUser);
 
 router.patch(
   '/suspend/:id',
+  adminOnly,
   validateParams(UserValidation.idValidation),
   UserController.suspendUser
 );
 
 router.patch(
   '/unsuspend/:id',
+  adminOnly,
   validateParams(UserValidation.idValidation),
   UserController.unsuspendUser
 );
 
-router.get('/search', validateQuery(UserValidation.searchValidation), UserController.searchUsers);
 
 // user documents routes
-router.post('/documents/:userid/upload-url', UserController.getUploadUrl);
+router.post('/documents/:userid/upload-url', ownDocuments, UserController.getUploadUrl);
 
 //fcm-token-update
 router.post('/update-fcm-token', UserController.updateToken);
 
-router.delete('/documents/:userid/delete', UserController.deleteDocument);
+router.delete('/documents/:userid/delete', ownDocuments, UserController.deleteDocument);
 
 // ─────────── USER WALLET ───────────
-router.get('/wallet/:id/balance', UserController.getWalletBalance);
-router.get('/wallet/:id/transactions', UserController.getWalletTransactions);
-router.post('/wallet/:id/setup-pin', UserController.setupWalletPin);
-router.post('/wallet/:id/topup/order', UserController.createWalletTopupOrder);
-router.post('/wallet/:id/topup/verify', UserController.verifyWalletTopupPayment);
-router.post('/wallet/:id/pay-trip', UserController.payTripWithWallet);
+// A customer can only reach their own wallet.
+const ownCustomerWallet = requireSelf('id', 'customer');
+router.get('/wallet/:id/balance', ownCustomerWallet, UserController.getWalletBalance);
+router.get('/wallet/:id/transactions', ownCustomerWallet, UserController.getWalletTransactions);
+router.post('/wallet/:id/setup-pin', ownCustomerWallet, UserController.setupWalletPin);
+router.post('/wallet/:id/topup/order', ownCustomerWallet, UserController.createWalletTopupOrder);
+router.post('/wallet/:id/topup/verify', ownCustomerWallet, UserController.verifyWalletTopupPayment);
+router.post('/wallet/:id/pay-trip', ownCustomerWallet, UserController.payTripWithWallet);
 
 // ─────────── ACCOUNT DELETION ───────────
 router.post(
   '/:id/delete/initiate',
   validateParams(UserValidation.idValidation),
+  ownAccount,
   UserController.initiateDeleteAccount
 );
 
 router.post(
   '/:id/delete/verify-otp',
   validateParams(UserValidation.idValidation),
+  ownAccount,
   validateBody(UserValidation.verifyOTPForDeleteValidation),
   UserController.verifyOTPForDelete
 );
@@ -95,12 +112,14 @@ router.post(
 router.post(
   '/:id/delete/cancel',
   validateParams(UserValidation.idValidation),
+  ownAccount,
   UserController.cancelDeleteAccount
 );
 
 router.get(
   '/:id/delete/status',
   validateParams(UserValidation.idValidation),
+  ownAccount,
   UserController.getDeleteAccountStatus
 );
 

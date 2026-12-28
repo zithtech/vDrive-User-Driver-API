@@ -4,10 +4,17 @@
 
 export type CheckpointType =
   | 'START'
+  | 'START_LAUNCH'
+  | 'STRAIGHT_BRAKE'
+  | 'ROUND_LOOP'
   | 'LEFT_TURN'
   | 'RIGHT_TURN'
+  | 'TURN_LEFT'
+  | 'TURN_RIGHT'
   | 'TRAFFIC_SIGNAL'
   | 'REVERSE_PARK'
+  | 'REVERSE_PARKING'
+  | 'FINAL_PARK'
   | 'DESTINATION';
 
 export type DrivingSessionStatus =
@@ -29,6 +36,7 @@ export type AutoVerdict =
 export type AdminDecision = 'PENDING' | 'APPROVED' | 'REJECTED' | 'RETEST_REQUESTED';
 
 export interface RouteCheckpoint {
+  id?: string;
   sequenceOrder: number;
   checkpointType: CheckpointType;
   latitude: number;
@@ -38,7 +46,20 @@ export interface RouteCheckpoint {
   voicePromptEn: string;
   voicePromptTa: string;
   mandatoryStopDurationSec: number;
+  arcGates?: Array<{
+    latitude: number;
+    longitude: number;
+    radiusMeters: number;
+    reached?: boolean;
+  }>;
+  preStopZone?: {
+    latitude: number;
+    longitude: number;
+    radiusMeters: number;
+    mandatoryStopDurationSec: number;
+  };
   reached?: boolean;
+  reachedAt?: number;
   speedAtCheckpoint?: number;
   parkingSuccessful?: boolean;
 }
@@ -71,6 +92,10 @@ export interface InfractionsCount {
   rapidAccels: number;
   overspeeds: number;
   signalViolations: number;
+  sharpTurns?: number;
+  outOfGround?: number;
+  mountMoved?: number;
+  mockGps?: number;
 }
 
 export interface DrivingTestSession {
@@ -122,5 +147,18 @@ export interface DrivingTelemetryPoint {
   speedKmh: number;
   heading?: number;
   accuracy?: number;
-  flaggedEvent?: 'HARSH_BRAKE' | 'RAPID_ACCEL' | 'OVERSPEED' | 'CHECKPOINT' | 'NONE';
+  isMockLocation?: boolean;
+  flaggedEvent?:
+    | 'HARSH_BRAKE'
+    | 'RAPID_ACCEL'
+    | 'OVERSPEED'
+    | 'SHARP_TURN'
+    | 'OUT_OF_GROUND'
+    | 'MOUNT_MOVED'
+    | 'MOCK_GPS_DETECTED'
+    | 'GPS_ACCURACY_POOR'
+    | 'CHECKPOINT_REACHED'
+    | 'CHECKPOINT'
+    | 'GPS_LOST'
+    | 'NONE';
 }

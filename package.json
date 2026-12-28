@@ -8,6 +8,7 @@
     "@aws-sdk/s3-request-presigner": "3.600.0",
     "@google-cloud/vertexai": "^1.12.0",
     "@google-cloud/vision": "^5.3.7",
+    "@sentry/node": "^11.29.0",
     "@socket.io/redis-adapter": "^8.3.0",
     "agora-access-token": "^2.0.4",
     "axios": "^1.13.2",
@@ -37,6 +38,7 @@
     "winston": "^3.17.0"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "^0.2.17",
     "@types/bcrypt": "^6.0.0",
     "@types/compression": "^1.8.1",
     "@types/cookie-parser": "^1.4.9",
@@ -70,8 +72,6 @@
     "lint": "eslint .",
     "format": "prettier --write \"src/**/*.{ts,js,json}\"",
     "format:check": "prettier --check \"src/**/*.{ts,js,json}\"",
-    "test": "jest --coverage",
-    "test:auth": "jest __tests__ --testNamePattern=\"Auth\"",
     "dev": "ts-node-dev --respawn --transpile-only --ignore-watch logs --ignore-watch app.log src/server.ts",
     "migrate": "node-pg-migrate",
     "build": "tsc",
@@ -88,28 +88,6 @@
     "migrate:status": "npx ts-node ./node_modules/.bin/node-pg-migrate up --fake --migrations-table custom_migrations --schema public --verbose",
     "migrate:reset": "npx ts-node ./node_modules/.bin/node-pg-migrate down --migrations-table custom_migrations --schema public --verbose --single-transaction",
     "migrate:reset:all": "npx ts-node ./node_modules/.bin/node-pg-migrate down $(npx ts-node ./node_modules/.bin/node-pg-migrate --list | grep -c '^up') --migrations-table custom_migrations --schema public --verbose --single-transaction"
-  },
-  "jest": {
-    "preset": "ts-jest",
-    "testEnvironment": "node",
-    "testMatch": [
-      "**/__tests__/**/*.test.ts"
-    ],
-    "collectCoverageFrom": [
-      "src/**/*.{ts,js}",
-      "!src/**/*.d.ts",
-      "!src/server.ts",
-      "!src/**/*.test.ts"
-    ],
-    "coverageDirectory": "coverage",
-    "coverageReporters": [
-      "text",
-      "lcov",
-      "html"
-    ],
-    "setupFilesAfterEnv": [
-      "<rootDir>/src/__tests__/setup.ts"
-    ]
   },
   "repository": {
     "type": "git",

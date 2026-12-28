@@ -1,8 +1,10 @@
 import { query } from '../../shared/database';
+import { CancelReason } from '../../enums/trip.enums';
 import { logger } from '../../shared/logger';
 import { NotificationService } from '../notifications/notification.service';
-import { DriverRepository } from '../drivers/driver.repository';
 import { RideWalletRepository } from '../ride-wallet/ride-wallet.repository';
+import { CancellationFeeService } from '../finance/cancellation-fee.service';
+import { EligibilityService, dispatchFilterSql } from '../finance/eligibility.service';
 
 export const TripSchedulerService = {
   /**
@@ -39,6 +41,7 @@ export const TripSchedulerService = {
 
           if (messageId) {
             logger.info(`Successfully sent 1-hour reminder for trip ${trip.trip_id} to driver ${trip.driver_id}`);
+            // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
             const { emitToRoom } = require('../../sockets/socket');
             emitToRoom(`driver_${trip.driver_id}`, 'SCHEDULED_REMINDER', { trip_id: trip.trip_id });
             await query(
@@ -59,6 +62,7 @@ export const TripSchedulerService = {
 
           if (messageId) {
             logger.info(`Successfully sent start-time reminder for trip ${trip.trip_id} to driver ${trip.driver_id}`);
+            // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
             const { emitToRoom } = require('../../sockets/socket');
             emitToRoom(`driver_${trip.driver_id}`, 'SCHEDULED_RIDE_STARTED', { trip_id: trip.trip_id });
             await query(
@@ -82,6 +86,7 @@ export const TripSchedulerService = {
                 `Successfully sent 30-minute reminder for trip ${trip.trip_id} to driver ${trip.driver_id}`
               );
               // Notify app via socket
+              // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
               const { emitToRoom } = require('../../sockets/socket');
               emitToRoom(`driver_${trip.driver_id}`, 'SCHEDULED_REMINDER', {
                 trip_id: trip.trip_id,
@@ -120,6 +125,7 @@ export const TripSchedulerService = {
             );
 
             // Notify app via socket
+            // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
             const { emitToRoom } = require('../../sockets/socket');
             emitToRoom(`driver_${trip.driver_id}`, 'TRIP_REMOVED', { tripId: trip.trip_id });
           } else {
@@ -136,6 +142,7 @@ export const TripSchedulerService = {
                 `Successfully sent 10-minute reminder for trip ${trip.trip_id} to driver ${trip.driver_id}`
               );
               // Notify app via socket
+              // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
               const { emitToRoom } = require('../../sockets/socket');
               emitToRoom(`driver_${trip.driver_id}`, 'SCHEDULED_REMINDER', {
                 trip_id: trip.trip_id,
@@ -198,6 +205,7 @@ export const TripSchedulerService = {
           }
 
           if (isWakeup && trip.user_phone) {
+            // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
             const { TwilioService } = require('../notifications/twilio.service');
             await TwilioService.placeWakeupCall(trip.user_phone, `This is a wakeup call from T2Drive. Your scheduled ride starts in 45 minutes at ${trip.pickup_address}`);
           }
@@ -239,6 +247,7 @@ export const TripSchedulerService = {
 
       const walletConfig = await RideWalletRepository.getConfig();
       const minRequiredBalance = Math.max(Number(walletConfig.min_required_balance ?? 1), 0.01);
+      const gate = await EligibilityService.dispatchGate();
 
       // Fetch UNIQUE fcm_tokens for active drivers with sufficient Ride Wallet balance (no subscription tier gating)
       const eligibleDrivers = await query(
@@ -249,8 +258,9 @@ export const TripSchedulerService = {
            AND d.onboarding_status IN ('ACTIVE', 'ONBOARDING_COMPLETED', 'DOCUMENTS_APPROVED', 'DOCUMENTS_VERIFIED', 'SUBSCRIPTION_ACTIVE')
            AND drw.available_balance > 0
            AND drw.available_balance >= $1
-           AND d.fcm_token IS NOT NULL`,
-        [minRequiredBalance]
+           AND d.fcm_token IS NOT NULL
+           ${dispatchFilterSql(gate, 2, 3)}`,
+        [minRequiredBalance, gate.blockPenalties, gate.minMainBalancePaise]
       );
 
       for (const trip of result.rows) {
@@ -302,6 +312,7 @@ export const TripSchedulerService = {
     try {
       const walletConfig = await RideWalletRepository.getConfig();
       const minRequiredBalance = Math.max(Number(walletConfig.min_required_balance ?? 1), 0.01);
+      const gate = await EligibilityService.dispatchGate();
 
       // Fetch UNIQUE fcm_tokens for active drivers with sufficient Ride Wallet balance (no subscription tier gating)
       const eligibleDrivers = await query(
@@ -312,8 +323,9 @@ export const TripSchedulerService = {
            AND d.onboarding_status IN ('ACTIVE', 'ONBOARDING_COMPLETED', 'DOCUMENTS_APPROVED', 'DOCUMENTS_VERIFIED', 'SUBSCRIPTION_ACTIVE')
            AND drw.available_balance > 0
            AND drw.available_balance >= $1
-           AND d.fcm_token IS NOT NULL`,
-        [minRequiredBalance]
+           AND d.fcm_token IS NOT NULL
+           ${dispatchFilterSql(gate, 2, 3)}`,
+        [minRequiredBalance, gate.blockPenalties, gate.minMainBalancePaise]
       );
 
       const startTimeStr =
@@ -379,6 +391,17 @@ export const TripSchedulerService = {
       for (const trip of result.rows) {
         logger.info(`Auto-cancelled scheduled trip ${trip.trip_id} as start time + grace period passed without driver assignment.`);
 
+        // Record for the fee engine: a system cancellation never charges anyone.
+        await CancellationFeeService.recordSafely({
+          tripId: trip.trip_id,
+          userId: trip.user_id,
+          previousStatus: 'REQUESTED',
+          cancelledBy: 'SYSTEM',
+          cancelReason: 'NO_DRIVER_AVAILABLE',
+          tripCancelled: true,
+          idempotencyKey: `cancel:${trip.trip_id}`,
+        });
+
         // Notify User
         const userQuery = await query('SELECT fcm_token FROM users WHERE id = $1', [trip.user_id]);
         if (userQuery.rows.length > 0 && userQuery.rows[0].fcm_token) {
@@ -391,6 +414,7 @@ export const TripSchedulerService = {
         }
 
         // Emit Socket event
+        // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
         const { emitToRoom } = require('../../sockets/socket');
         emitToRoom(`user_${trip.user_id}`, 'TRIP_CANCELLED', { trip_id: trip.trip_id, reason: 'NO_DRIVER_AVAILABLE' });
 
@@ -412,8 +436,11 @@ export const TripSchedulerService = {
    */
   async autoCancelDriverNoShowRides() {
     try {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
       const { TripRepository } = require('./trip.repository');
+      // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
       const { DriverService } = require('../drivers/driver.service');
+      // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
       const { emitToRoom, getIO } = require('../../sockets/socket');
       
       // Find trips accepted but not started 15 mins past start time
@@ -430,7 +457,9 @@ export const TripSchedulerService = {
 
         // 1. Penalize Driver (Rating - 0.1, min 1.0)
         if (trip.driver_id) {
+          // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
           const { TripTransactionService } = require('../triptransactions/triptransaction.service');
+          // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
           const { ActorType, TripEventType } = require('../../enums/triptransaction.enums');
 
           // Log to trip_transactions so the driver sees this in their history as a penalty
@@ -523,8 +552,10 @@ export const TripSchedulerService = {
           logger.info(`Max re-dispatch reached for trip ${trip.trip_id}. Fully cancelling.`);
           
           await query(
-            `UPDATE trips SET trip_status = 'CANCELLED', cancel_reason = 'DRIVER_NO_SHOW', cancel_by = 'SYSTEM', updated_at = NOW() WHERE trip_id = $1`,
-            [trip.trip_id]
+            // cancel_reason must be a CancelReason value: 'DRIVER_NO_SHOW' is not one, so the update failed
+            // and the trip was never cancelled. NO_SHOW + cancel_by SYSTEM (notes say it was the driver).
+            `UPDATE trips SET trip_status = 'CANCELLED', cancel_reason = $2, cancel_by = 'SYSTEM', updated_at = NOW() WHERE trip_id = $1`,
+            [trip.trip_id, CancelReason.NO_SHOW]
           );
 
           await query(
@@ -532,6 +563,18 @@ export const TripSchedulerService = {
              VALUES ($1, 'CANCELLED', 'SYSTEM', $2, 'CANCELLED', 'Auto cancelled: driver no-show and max redispatch reached', NOW())`,
             [trip.trip_id, trip.trip_status]
           );
+
+          await CancellationFeeService.recordSafely({
+            tripId: trip.trip_id,
+            userId: trip.user_id,
+            driverId: trip.driver_id,
+            previousStatus: String(trip.trip_status),
+            cancelledBy: 'SYSTEM',
+            cancelReason: CancelReason.NO_SHOW,
+            acceptedAt: trip.assigned_at,
+            tripCancelled: true,
+            idempotencyKey: `cancel:${trip.trip_id}`,
+          });
 
           // Notify User
           const userQuery = await query('SELECT fcm_token FROM users WHERE id = $1', [trip.user_id]);

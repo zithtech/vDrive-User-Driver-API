@@ -4,7 +4,6 @@ import config from '../config';
 const isServiceAuthenticated = (req: Request, res: Response, next: NextFunction) => {
   try {
     const apiKey = req.headers['x-api-key'] as string;
-  console.log('isAuthenticatedOrService headers:', req.headers);
 
     if (!apiKey) {
       return res.status(401).json({
@@ -39,7 +38,7 @@ const isServiceAuthenticated = (req: Request, res: Response, next: NextFunction)
     (req as any).adminId = req.headers['x-admin-id'] as string;
 
     next();
-  } catch (err: any) {
+  } catch {
     return res.status(500).json({
       statusCode: 500,
       success: false,
@@ -58,6 +57,7 @@ const isAuthenticatedOrService = (req: Request, res: Response, next: NextFunctio
     return isServiceAuthenticated(req, res, next);
   } else {
     // Otherwise, try user authentication
+    // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
     const isAuthenticated = require('../shared/authentication').default;
     return isAuthenticated(req, res, next);
   }

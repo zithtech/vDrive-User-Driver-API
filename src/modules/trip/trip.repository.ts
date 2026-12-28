@@ -3,6 +3,7 @@ import { query } from '../../shared/database';
 import { Trip, TripDetailsType } from './trip.model';
 import { TripChanges } from './tripChanges.model';
 import { logger } from '../../shared/logger';
+import type { TimeBasedEstimate } from '../pricing/timeBasedPricing.client';
 
 export const TripRepository = {
   //user-driver
@@ -233,6 +234,7 @@ export const TripRepository = {
 
     // Remove the full_count from the actual data returned
     const data = rows.map((row) => {
+      // eslint-disable-next-line @typescript-eslint/no-unused-vars
       const { full_count, ...rest } = row;
       return rest;
     });
@@ -240,54 +242,95 @@ export const TripRepository = {
     return { data, total };
   },
 
-  async createTrip(data: Partial<Trip>): Promise<Trip | null> {
-    const result = await query(
-      `
-      INSERT INTO trips (user_id, ride_type, service_type,driver_allowance, trip_status, booking_type,is_for_self,passenger_details, original_scheduled_start_time, scheduled_start_time, pickup_lat, pickup_lng, pickup_address, drop_lat, drop_lng, drop_address, distance_km,trip_duration_minutes, base_fare, platform_fee, additional_charges, total_fare, paid_amount, payment_status, vehicle_model, vehicle_type, transmission_type, discount, applied_coupon_id, coupon_code, otp, package_hours, outstation_trip_type, fuel_type, vehicle_number, vehicle_brand, vehicle_name, created_at, updated_at)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,NOW(),NOW())
-      RETURNING *;
-    `,
-      [
-        data.user_id,
-        data.ride_type,
-        data.service_type,
-        data.driver_allowance || 0,
-        data.trip_status,
-        data.booking_type,
-        data.is_for_self ?? true,
-        data.passenger_details ? JSON.stringify(data.passenger_details) : null,
-        data.original_scheduled_start_time,
-        data.scheduled_start_time || null,
-        data.pickup_lat,
-        data.pickup_lng,
-        data.pickup_address,
-        data.drop_lat,
-        data.drop_lng,
-        data.drop_address,
-        data.distance_km,
-        data.trip_duration_minutes || 0,
-        data.base_fare,
-        data.platform_fee,
-        data.additional_charges || 0,
-        data.total_fare,
-        data.paid_amount || 0,
-        data.payment_status || 'PENDING',
-        data.vehicle_model,
-        data.vehicle_type,
-        data.transmission_type,
-        data.discount || 0,
-        data.applied_coupon_id || null,
-        data.coupon_code || null,
-        data.otp || null,
-        data.package_hours || null,
-        data.outstation_trip_type || null,
-        data.fuel_type || null,
-        data.vehicle_number || null,
-        data.vehicle_brand || null,
-        data.vehicle_name || null,
-      ]
-    );
+  /**
+   * Inserts a trip. With a time-based estimate, the pricing columns and estimate revision 1 are
+   * written in the same statement, so a time-based trip never exists without its estimate.
+   * Without one (legacy pricing) the insert is unchanged and needs no new columns.
+   */
+  async createTrip(data: Partial<Trip>, estimate?: TimeBasedEstimate | null): Promise<Trip | null> {
+    const cols: [string, unknown][] = [
+      ['user_id', data.user_id],
+      ['ride_type', data.ride_type],
+      ['service_type', data.service_type],
+      ['driver_allowance', data.driver_allowance || 0],
+      ['trip_status', data.trip_status],
+      ['booking_type', data.booking_type],
+      ['is_for_self', data.is_for_self ?? true],
+      ['passenger_details', data.passenger_details ? JSON.stringify(data.passenger_details) : null],
+      ['original_scheduled_start_time', data.original_scheduled_start_time],
+      ['scheduled_start_time', data.scheduled_start_time || null],
+      ['pickup_lat', data.pickup_lat],
+      ['pickup_lng', data.pickup_lng],
+      ['pickup_address', data.pickup_address],
+      ['drop_lat', data.drop_lat],
+      ['drop_lng', data.drop_lng],
+      ['drop_address', data.drop_address],
+      ['distance_km', data.distance_km],
+      ['trip_duration_minutes', data.trip_duration_minutes || 0],
+      ['base_fare', data.base_fare],
+      ['platform_fee', data.platform_fee],
+      ['additional_charges', data.additional_charges || 0],
+      ['total_fare', data.total_fare],
+      ['paid_amount', data.paid_amount || 0],
+      ['payment_status', data.payment_status || 'PENDING'],
+      ['vehicle_model', data.vehicle_model],
+      ['vehicle_type', data.vehicle_type],
+      ['transmission_type', data.transmission_type],
+      ['discount', data.discount || 0],
+      ['applied_coupon_id', data.applied_coupon_id || null],
+      ['coupon_code', data.coupon_code || null],
+      ['otp', data.otp || null],
+      ['package_hours', data.package_hours || null],
+      ['outstation_trip_type', data.outstation_trip_type || null],
+      ['fuel_type', data.fuel_type || null],
+      ['vehicle_number', data.vehicle_number || null],
+      ['vehicle_brand', data.vehicle_brand || null],
+      ['vehicle_name', data.vehicle_name || null],
+    ];
 
+    if (estimate) {
+      const tax = estimate.total_with_tax_paise - estimate.breakdown.total_fare_paise;
+      cols.push(
+        ['pricing_model', 'time_based'],
+        ['pricing_config_id', estimate.pricing_config_id],
+        ['pricing_version', estimate.pricing_version],
+        ['estimated_distance_m', estimate.route.distance_m],
+        ['estimated_ride_seconds', estimate.route.duration_s],
+        ['estimated_pickup_seconds', estimate.pickup.duration_s],
+        ['estimated_pickup_fare_paise', estimate.breakdown.pickup_fare_paise],
+        ['estimated_ride_fare_paise', estimate.breakdown.ride_fare_paise],
+        ['estimated_total_fare_paise', estimate.breakdown.total_fare_paise],
+        ['estimated_tax_paise', tax],
+        ['estimate_revision', 1]
+      );
+    }
+
+    const names = cols.map(([c]) => c).join(', ');
+    const params = cols.map(([, v]) => v);
+    const placeholders = cols.map((_, i) => `$${i + 1}`).join(',');
+    const insert = `INSERT INTO trips (${names}, created_at, updated_at) VALUES (${placeholders}, NOW(), NOW()) RETURNING *`;
+
+    if (!estimate) {
+      const result = await query(`${insert};`, params);
+      return result.rows[0] || null;
+    }
+
+    params.push(JSON.stringify(estimate), estimate.total_with_tax_paise - estimate.breakdown.total_fare_paise, data.user_id ?? null);
+    const n = params.length;
+    const result = await query(
+      `WITH t AS (${insert}),
+            e AS (
+              INSERT INTO trip_fare_estimates
+                (trip_id, revision, reason, pricing_config_id, pricing_version,
+                 pickup_fare_paise, ride_fare_paise, total_fare_paise, tax_paise, snapshot, actor_type, actor_id)
+              SELECT t.trip_id, 1, 'BOOKED', t.pricing_config_id, t.pricing_version,
+                     t.estimated_pickup_fare_paise, t.estimated_ride_fare_paise, t.estimated_total_fare_paise,
+                     $${n - 1}, $${n - 2}::jsonb, 'customer', $${n}
+                FROM t
+            )
+       SELECT * FROM t;`,
+      params
+    );
     return result.rows[0] || null;
   },
 

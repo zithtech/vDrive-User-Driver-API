@@ -1,6 +1,6 @@
 import { Server } from 'socket.io';
 import { logger } from './logger';
-import { getPubClient, getSubClient } from './redis';
+import { getPubClient, getSubClient, getRedisClient } from './redis';
 
 /**
  * Backend ↔ backend event bus over Redis pub/sub.
@@ -78,15 +78,120 @@ export const initAdminEventSubscriber = (io: Server): void => {
 
 const dispatchToUser = async (io: Server, event: string, data: any): Promise<void> => {
   switch (event) {
+    case 'FORCE_DRIVER_OFFLINE': {
+      // An admin took the driver offline (or suspended/blocked them). Admin-BE has already refused
+      // drivers on a ride; check again here, since the ride state may have changed in between.
+      const { driverId, reason } = data || {};
+      if (!driverId) break;
+      try {
+        const rideStatus = await getRedisClient().hget(`driver_info:${driverId}`, 'ride_status');
+        if (rideStatus === 'ON_RIDE' || rideStatus === 'ARRIVING_PICKUP') {
+          logger.warn(`[bus] FORCE_DRIVER_OFFLINE skipped for ${driverId}: driver is ${rideStatus}`);
+          break;
+        }
+        // Loaded on demand: the driver service imports this module, so a static import would be circular.
+        const { DriverService } = await import('../modules/drivers/driver.service');
+        await DriverService.goOffline(driverId);
+        io.to(`driver_${driverId}`).emit('FORCE_OFFLINE', {
+          reason: reason || null,
+          timestamp: new Date().toISOString(),
+        });
+        logger.info(`[bus] Driver ${driverId} taken offline by an admin`);
+      } catch (err: any) {
+        logger.error(`[bus] FORCE_DRIVER_OFFLINE failed for ${driverId}: ${err?.message || err}`);
+      }
+      break;
+    }
+
     case 'ACCOUNT_STATUS_UPDATE': {
-      const { driverId, status, kyc_status, reason } = data || {};
+      const { driverId, status, onboarding_status, kyc_status, reason } = data || {};
       if (driverId) {
         io.to(`driver_${driverId}`).emit('ACCOUNT_STATUS_UPDATE', {
           status,
+          onboarding_status,
           kyc_status,
           reason,
           timestamp: new Date().toISOString(),
         });
+      }
+      break;
+    }
+
+    case 'RIDER_ACCOUNT_STATUS_UPDATE': {
+      // An admin changed a rider's account status. The app re-checks its session on this; booking
+      // is refused server-side either way (see TripService.createTrip).
+      const { userId, status, reason } = data || {};
+      if (userId) {
+        io.to(`user_${userId}`).emit('ACCOUNT_STATUS_UPDATE', {
+          status,
+          reason: reason || null,
+          timestamp: new Date().toISOString(),
+        });
+      }
+      break;
+    }
+
+    case 'DRIVER_ONBOARDING_STATUS_CHANGED': {
+      const { driverId, decision, onboarding_status, account_status, sessionId, finalScore } = data || {};
+      if (driverId) {
+        io.to(`driver_${driverId}`).emit('DRIVER_ONBOARDING_STATUS_CHANGED', {
+          decision,
+          onboarding_status,
+          account_status,
+          sessionId,
+          finalScore,
+          timestamp: new Date().toISOString(),
+        });
+
+        if (decision === 'APPROVED') {
+          io.to(`driver_${driverId}`).emit('ACCOUNT_STATUS_UPDATE', {
+            status: account_status || 'active',
+            onboarding_status: onboarding_status || 'ONBOARDING_COMPLETED',
+            kyc_status: 'VERIFIED',
+            reason: 'Driving Test Approved',
+            timestamp: new Date().toISOString(),
+          });
+          try {
+            // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
+            const { NotificationService } = require('../modules/notifications/notification.service');
+            await NotificationService.sendNotificationToDriver(
+              driverId,
+              'Congratulations! Account Activated',
+              'All verification stages including your driving test are approved. You can now go online and start earning.',
+              {
+                type: 'ACCOUNT_APPROVED',
+                onboarding_status: onboarding_status || 'ONBOARDING_COMPLETED',
+                sessionId,
+              }
+            );
+          } catch (err: any) {
+            logger.error(`[bus] Failed activation push for ${driverId}: ${err?.message}`);
+          }
+          try {
+            // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
+            const { EmailService } = require('../modules/email/email.service');
+            await EmailService.sendDriverWelcomeEmailIfVerified(driverId);
+          } catch (err: any) {
+            logger.error(`[bus] Failed welcome email for ${driverId}: ${err?.message}`);
+          }
+        } else if (decision === 'RETEST_REQUESTED') {
+          try {
+            // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
+            const { NotificationService } = require('../modules/notifications/notification.service');
+            await NotificationService.sendNotificationToDriver(
+              driverId,
+              'Driving Test Retest Required',
+              'Your driving assessment needs a retest. Open the app to retry and complete your verification.',
+              {
+                type: 'DRIVING_TEST_RETEST_REQUIRED',
+                onboarding_status: onboarding_status || 'DRIVING_TEST_RETEST_REQUIRED',
+                sessionId,
+              }
+            );
+          } catch (err: any) {
+            logger.error(`[bus] Failed retest push for ${driverId}: ${err?.message}`);
+          }
+        }
       }
       break;
     }
@@ -103,6 +208,7 @@ const dispatchToUser = async (io: Server, event: string, data: any): Promise<voi
 
         // Trigger Push Notification / KYC sync
         try {
+          // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
           const { DriverDocumentsService } = require('../modules/drivers/driver-documents.service');
           await DriverDocumentsService.syncKYCStatus(driverId);
         } catch (err: any) {
@@ -121,8 +227,9 @@ const dispatchToUser = async (io: Server, event: string, data: any): Promise<voi
         });
         
         try {
+          // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
           const { NotificationService } = require('../modules/notifications/notification.service');
-          let planNames = [];
+          const planNames = [];
           if (eligibility?.premium) planNames.push('Premium');
           if (eligibility?.elite) planNames.push('Elite');
           
@@ -222,6 +329,7 @@ const dispatchToUser = async (io: Server, event: string, data: any): Promise<voi
 const handleSupportMessageFromAdmin = async (io: Server, data: any): Promise<void> => {
   const room = `support_ticket_${data?.ticketId}`;
   try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
     const { SupportService } = require('../modules/support/support.service');
 
     // Driver ticket first, then user ticket

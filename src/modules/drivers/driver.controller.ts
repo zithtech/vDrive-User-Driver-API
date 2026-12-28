@@ -1,16 +1,15 @@
-import { DriverStatus, Address, CreateDriverInput } from './driver.model';
+import { CreateDriverInput } from './driver.model';
 // src/modules/drivers/driver.controller.ts
 import { Request, Response, NextFunction } from 'express';
 import { DriverService } from './driver.service';
 import { DriverRepository } from './driver.repository';
 import { successResponse, errorResponse } from '../../shared/errorHandler';
-import { Server } from 'socket.io';
 import { logger } from '../../shared/logger';
 import { TripRepository } from '../trip/trip.repository';
 import { formFullName } from '../../utilities/helper';
-import { OnboardingStatus, DriverOnboardingStatus, UserStatus } from '../../enums/user.enums';
-import { Driver } from './driver.model';
+import { DriverOnboardingStatus, UserStatus } from '../../enums/user.enums';
 import config from '../../config';
+import { createTopupOrder, verifyTopupPayment, isDuplicateCredit } from '../../shared/razorpayTopup';
 
 export const DriverController = {
   async addDriver(req: Request, res: Response, next: NextFunction) {
@@ -86,7 +85,7 @@ export const DriverController = {
     }
   },
 
-  async resetProfile(req: any, res: Response, next: NextFunction) {
+  async resetProfile(req: any, res: Response) {
     try {
       const userId = req.user?.id;
       logger.info(`resetProfile request for user: ${userId}`);
@@ -271,7 +270,6 @@ export const DriverController = {
       const acceptedTrips = parseInt(stats.accepted_trips || '0');
       const rejectedTrips = parseInt(stats.rejected_trips || '0');
       const cancelledTrips = parseInt(stats.cancelled_trips || '0');
-      const completedTrips = parseInt(stats.completed_trips || '0');
       
       const totalOfferedTrips = acceptedTrips + rejectedTrips;
       const acceptanceRate = totalOfferedTrips > 0 ? (acceptedTrips / totalOfferedTrips) * 100 : 0;
@@ -615,7 +613,7 @@ export const DriverController = {
            paymentId = match[2];
         }
 
-        let cleanDesc = desc.replace(/\[.*?\]\[.*?\]/, '').trim();
+        const cleanDesc = desc.replace(/\[.*?\]\[.*?\]/, '').trim();
         if (cleanDesc.toLowerCase().includes('via')) {
           paymentMethod = cleanDesc.split(/via/i)[1].trim();
           if (paymentMethod.includes(':')) {
@@ -649,22 +647,12 @@ export const DriverController = {
   async createWalletTopupOrder(req: Request, res: Response, next: NextFunction) {
     try {
       const driverId = req.params.id as string;
-      const { amount } = req.body;
-      if (!amount || amount <= 0) throw new Error('Invalid amount');
-
-      const Razorpay = require('razorpay');
-      const razorpay = new Razorpay({
-        key_id: process.env.RAZORPAY_KEY_ID,
-        key_secret: process.env.RAZORPAY_KEY_SECRET,
+      const order = await createTopupOrder({
+        ownerId: driverId,
+        purpose: 'DRIVER_WALLET_TOPUP',
+        amountRupees: Number(req.body?.amount),
+        receiptPrefix: 'wallet',
       });
-
-      const options = {
-        amount: Math.round(Number(amount) * 100), // convert to paise
-        currency: 'INR',
-        receipt: `wallet_${driverId.substring(0, 8)}_${Date.now()}`,
-      };
-
-      const order = await razorpay.orders.create(options);
       return successResponse(res, 200, 'Order created successfully', order);
     } catch (err) {
       next(err);
@@ -674,22 +662,45 @@ export const DriverController = {
   async verifyWalletTopupPayment(req: Request, res: Response, next: NextFunction) {
     try {
       const driverId = req.params.id as string;
-      const { razorpay_order_id, razorpay_payment_id, razorpay_signature, amount } = req.body;
+      const { razorpay_order_id, razorpay_payment_id, razorpay_signature } = req.body;
 
-      const { PaymentService } = require('../payments/payment.service');
-      const isValid = await PaymentService.verifyWalletTopupSignature({
-        razorpay_order_id,
-        razorpay_payment_id,
-        razorpay_signature,
-        driverId,
-        amount: Number(amount),
+      // The amount credited comes from Razorpay; any `amount` in the body is ignored.
+      const result = await verifyTopupPayment({
+        ownerId: driverId,
+        purpose: 'DRIVER_WALLET_TOPUP',
+        orderId: razorpay_order_id,
+        paymentId: razorpay_payment_id,
+        signature: razorpay_signature,
       });
 
-      if (!isValid) {
-        return res.status(400).json({ success: false, message: 'Invalid signature' });
+      if (result.status === 'PENDING') {
+        return successResponse(res, 202, 'Payment is being confirmed. Your wallet will update shortly.', {
+          pending: true,
+        });
       }
 
-      return successResponse(res, 200, 'Payment verified successfully', null);
+      // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
+      const { PaymentService } = require('../payments/payment.service');
+      const methodLabel = PaymentService.describePaymentMethod(result.payment);
+      try {
+        await DriverRepository.addToWallet(
+          driverId,
+          result.amountRupees,
+          'TOPUP',
+          `Topup via ${methodLabel} [${razorpay_order_id}][${razorpay_payment_id}]`,
+          undefined,
+          razorpay_order_id
+        );
+      } catch (err) {
+        // Unique index on the order id: a retry or double tap never credits twice.
+        if (isDuplicateCredit(err)) {
+          logger.info(`Driver wallet topup already processed for order: ${razorpay_order_id}`);
+          return successResponse(res, 200, 'Payment already processed', null);
+        }
+        throw err;
+      }
+
+      return successResponse(res, 200, 'Payment verified successfully', { amount: result.amountRupees });
     } catch (err) {
       next(err);
     }

@@ -2,7 +2,6 @@
 import { DriverRepository } from './driver.repository';
 import bcrypt from 'bcrypt';
 import { CreateDriverInput, UpdateDriverInput, Driver } from './driver.model';
-import { TripService } from '../trip/trip.service';
 import { Server } from 'socket.io';
 import { query } from '../../shared/database';
 import { Trip } from '../trip/trip.model';
@@ -15,7 +14,6 @@ import { notificationService } from '../../services/notificationService';
 import { DriverOnboardingStatus } from '../../enums/user.enums';
 import { notifyAdmin } from '../../shared/eventBus';
 import { getRedisClient } from '../../shared/redis';
-import { EmailService } from '../email/email.service';
 import { RideWalletService } from '../ride-wallet/ride-wallet.service';
 
 export const DriverService = {
@@ -44,7 +42,7 @@ export const DriverService = {
           }
         )
         .catch((err) => logger.error(`Webhook trigger failed: ${err.message}`));
-    } catch (e) {
+    } catch {
       // Ignore
     }
 
@@ -106,7 +104,7 @@ export const DriverService = {
               }
             )
             .catch((err) => logger.error(`Webhook trigger failed: ${err.message}`));
-        } catch (e) {
+        } catch {
           // Ignore
         }
       }
@@ -274,7 +272,7 @@ export const DriverService = {
         [driverId]
       );
 
-      // 2. Activate driver account
+      // 2. Mark Stage 1 (Documents) approved while keeping driver in pending_verification until Video KYC & Driving Test finish
       const kycData = JSON.stringify({
         overallStatus: 'verified',
         verifiedAt: new Date().toISOString(),
@@ -282,34 +280,37 @@ export const DriverService = {
 
       await query(
         `UPDATE drivers 
-         SET status = 'active', 
-             onboarding_status = $3, 
-             kyc = $1,
+         SET status = CASE 
+               WHEN onboarding_status IN ('ONBOARDING_COMPLETED', 'SUBSCRIPTION_ACTIVE', 'ACTIVE') THEN status
+               ELSE 'pending_verification'
+             END,
+             onboarding_status = CASE 
+               WHEN onboarding_status IS NULL OR onboarding_status IN ('PENDING', 'PHONE_VERIFIED', 'PROFILE_COMPLETED', 'ADDRESS_COMPLETED', 'DOCS_UPLOADING', 'DOCS_SUBMITTED', 'DOCS_REJECTED')
+                 THEN $3
+               ELSE onboarding_status
+             END,
+             documents_submitted = true,
+             kyc = COALESCE(kyc, '{}'::jsonb) || $1::jsonb,
              updated_at = NOW() 
          WHERE id = $2`,
         [kycData, driverId, DriverOnboardingStatus.DOCUMENTS_APPROVED]
       );
 
-      logger.info(`Driver ${driverId} manually verified and activated`);
+      logger.info(`Driver ${driverId} documents verified (awaiting Video KYC & Driving Test)`);
 
       // 3. Send Push Notification
       if (driver.fcm_token) {
         notificationService
           .sendPushNotification(driver.fcm_token, {
-            title: 'Account Approved!',
-            body: 'Your documents have been verified. You can now go online and start earning.',
+            title: 'Documents Verified!',
+            body: 'Your documents are approved. Complete Video KYC and Driving Assessment to activate your account.',
             data: {
-              type: 'ACCOUNT_APPROVED',
+              type: 'DOCUMENTS_APPROVED',
               onboarding_status: DriverOnboardingStatus.DOCUMENTS_APPROVED,
             },
           })
           .catch((err) => logger.error(`Failed to send approval notification: ${err.message}`));
       }
-
-      // 4. Send Welcome Email to Driver
-      EmailService.sendDriverWelcomeEmailIfVerified(driverId).catch((err) =>
-        logger.error(`Failed to trigger welcome email in verifyDriverDocuments: ${err.message}`)
-      );
 
       return true;
     } catch (error: any) {
@@ -345,6 +346,18 @@ export const DriverService = {
       throw { statusCode: 404, message: 'Driver not found' };
     }
 
+    // Suspended, blocked or inactive accounts can't take rides, so they shouldn't appear online either.
+    if (driver.status && driver.status !== 'active') {
+      throw {
+        statusCode: 403,
+        code: 'ACCOUNT_NOT_ACTIVE',
+        message:
+          driver.status === 'suspended' || driver.status === 'blocked'
+            ? `Your account is ${driver.status}. Please contact support.`
+            : 'Your account is not active yet. Please contact support.',
+      };
+    }
+
     // Verify driver has sufficient Ride Wallet balance before going online (no deduction on go-online)
     const eligibility = await RideWalletService.checkDriverEligibility(driverId);
     if (!eligibility.eligible) {
@@ -356,6 +369,11 @@ export const DriverService = {
           'Insufficient ride wallet balance. Please recharge to go online and accept rides.',
       };
     }
+
+    // Main wallet side (separate from the ride wallet): unpaid penalties and the minimum balance.
+    // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
+    const { EligibilityService } = require('../finance/eligibility.service');
+    await EligibilityService.assertDriverCanTakeRides(driverId);
 
     // Check previous online session to see if driver was inactive for > 7 days
     const lastSessionResult = await query(

@@ -1,9 +1,6 @@
 import { query } from '../../shared/database';
 import { logger } from '../../shared/logger';
 import {
-  DrivingTestRoute,
-  DrivingTestSession,
-  DrivingTestRecording,
   DrivingTelemetryPoint,
   ScoreBreakdown,
   InfractionsCount,
@@ -311,9 +308,9 @@ export class DrivingTestRepository {
     const valuePlaceholders: string[] = [];
 
     points.forEach((pt, idx) => {
-      const offset = idx * 7;
+      const offset = idx * 8;
       valuePlaceholders.push(
-        `($${offset + 1}, $${offset + 2}, $${offset + 3}, $${offset + 4}, $${offset + 5}, $${offset + 6}, $${offset + 7})`
+        `($${offset + 1}, $${offset + 2}, $${offset + 3}, $${offset + 4}, $${offset + 5}, $${offset + 6}, $${offset + 7}, $${offset + 8})`
       );
       values.push(
         sessionId,
@@ -322,13 +319,14 @@ export class DrivingTestRepository {
         Number(pt.longitude) || 0,
         Number(pt.speedKmh ?? (pt as any).speed_kmh ?? 0),
         Number(pt.heading || 0),
+        Number(pt.accuracy ?? 5),
         pt.flaggedEvent || (pt as any).flagged_event || 'NONE'
       );
     });
 
     const sql = `
       INSERT INTO driving_test_telemetry (
-        session_id, timestamp, latitude, longitude, speed_kmh, heading, flagged_event
+        session_id, timestamp, latitude, longitude, speed_kmh, heading, accuracy, flagged_event
       ) VALUES ${valuePlaceholders.join(', ')}
     `;
 

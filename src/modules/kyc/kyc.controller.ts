@@ -189,11 +189,17 @@ export class KycController {
         return;
       }
 
-      const result = await KycService.acceptKyc(sessionId, adminId, adminName);
+      const headerAdminId = req.headers['x-admin-id'];
+      const resolvedAdminId =
+        adminId || (typeof headerAdminId === 'string' && headerAdminId ? headerAdminId : undefined);
+
+      const result = await KycService.acceptKyc(sessionId, resolvedAdminId, adminName);
       res.status(200).json({ success: true, data: result });
     } catch (err: any) {
       logger.error('Error in acceptKyc controller:', err);
-      res.status(500).json({ success: false, message: err.message || 'Internal server error' });
+      res
+        .status(err?.statusCode === 409 ? 409 : 500)
+        .json({ success: false, message: err.message || 'Internal server error' });
     }
   }
 
