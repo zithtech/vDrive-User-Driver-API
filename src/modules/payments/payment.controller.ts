@@ -89,7 +89,7 @@ export const PaymentController = {
         amount: order.amount,
         currency: order.currency,
       });
-    } catch (error) {
+    } catch {
       return res.status(500).json({ message: 'Failed to create Razorpay order.' });
     }
   },

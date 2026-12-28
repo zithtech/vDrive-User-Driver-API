@@ -6,7 +6,6 @@ import { DriverRepository } from './driver.repository';
 import { DriverNotifications } from '../notifications/driver.notification';
 import { DriverOnboardingStatus } from '../../enums/user.enums';
 import { validateDocument } from '../../services/ocr.service';
-import { EmailService } from '../email/email.service';
 
 export class DriverDocumentsService {
   static async getDriverDocuments(driverId: string): Promise<DriverDocument[]> {
@@ -205,7 +204,7 @@ export class DriverDocumentsService {
           try {
             const parsed = JSON.parse(rawUrl);
             selfieUrl = parsed.url || parsed.front || rawUrl;
-          } catch (e) {
+          } catch {
             selfieUrl = rawUrl;
           }
         } else {

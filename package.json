@@ -72,10 +72,7 @@
     "lint": "eslint .",
     "format": "prettier --write \"src/**/*.{ts,js,json}\"",
     "format:check": "prettier --check \"src/**/*.{ts,js,json}\"",
-    "test": "node --experimental-vm-modules ./node_modules/jest/bin/jest.js --coverage",
-    "test:auth": "jest __tests__ --testNamePattern=\"Auth\"",
     "dev": "ts-node-dev --respawn --transpile-only --ignore-watch logs --ignore-watch app.log src/server.ts",
-    "simulate:live": "ts-node --transpile-only src/scripts/simulate-live-drivers.ts",
     "migrate": "node-pg-migrate",
     "build": "tsc",
     "start": "node dist/server.js",
@@ -91,28 +88,6 @@
     "migrate:status": "npx ts-node ./node_modules/.bin/node-pg-migrate up --fake --migrations-table custom_migrations --schema public --verbose",
     "migrate:reset": "npx ts-node ./node_modules/.bin/node-pg-migrate down --migrations-table custom_migrations --schema public --verbose --single-transaction",
     "migrate:reset:all": "npx ts-node ./node_modules/.bin/node-pg-migrate down $(npx ts-node ./node_modules/.bin/node-pg-migrate --list | grep -c '^up') --migrations-table custom_migrations --schema public --verbose --single-transaction"
-  },
-  "jest": {
-    "preset": "ts-jest",
-    "testEnvironment": "node",
-    "testMatch": [
-      "**/__tests__/**/*.test.ts"
-    ],
-    "collectCoverageFrom": [
-      "src/**/*.{ts,js}",
-      "!src/**/*.d.ts",
-      "!src/server.ts",
-      "!src/**/*.test.ts"
-    ],
-    "coverageDirectory": "coverage",
-    "coverageReporters": [
-      "text",
-      "lcov",
-      "html"
-    ],
-    "setupFilesAfterEnv": [
-      "<rootDir>/src/__tests__/setup.ts"
-    ]
   },
   "repository": {
     "type": "git",

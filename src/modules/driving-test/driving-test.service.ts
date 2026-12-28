@@ -5,7 +5,6 @@ import {
   ScoreBreakdown,
   InfractionsCount,
   AutoVerdict,
-  AdminDecision,
   RouteCheckpoint,
 } from './driving-test.model';
 
@@ -418,7 +417,7 @@ export class DrivingTestService {
   public static async getPlaybackUrl(s3Key: string): Promise<string> {
     try {
       return await s3Service.getReadUrl(s3Key, 3600);
-    } catch (err) {
+    } catch {
       logger.warn(`Could not sign playback URL for ${s3Key}, returning fallback`);
       return s3Key;
     }

@@ -96,8 +96,10 @@ export const initCronJobs = () => {
 
     logger.debug('Syncing driver locations from Redis to Postgres...');
     try {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
       const { getRedisClient } = require('./redis');
       const redis = getRedisClient();
+      // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
       const { getClient } = require('./database');
 
       const driverIds = await redis.zrange('driver_locations', 0, -1);
@@ -118,7 +120,6 @@ export const initCronJobs = () => {
           const coord = coordinates[i];
           if (coord) {
             const [lng, lat] = coord;
-            const address = (await redis.hget(`driver_info:${driverId}`, 'address')) || '';
 
             await client.query(
               `
@@ -158,6 +159,7 @@ export const initCronJobs = () => {
     const hasLock = await acquireLock(lockKey, 25);
     if (!hasLock) return;
     try {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
       const { reconcileRideStates } = require('../modules/drivers/driverRideState');
       await reconcileRideStates();
     } catch (error) {
@@ -175,8 +177,10 @@ export const initCronJobs = () => {
 
     logger.debug('Running Stale Driver Cleanup...');
     try {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
       const { getRedisClient } = require('./redis');
       const redis = getRedisClient();
+      // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
       const { getClient } = require('./database');
 
       const onlineDrivers = await redis.smembers('online_drivers');
@@ -275,6 +279,7 @@ export const initCronJobs = () => {
 
     logger.info('Running daily driving test video retention purge...');
     try {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
       const { DrivingTestService } = require('../modules/driving-test/driving-test.service');
       const result = await DrivingTestService.purgeExpiredRecordings();
       logger.info(`Purged ${result.purgedCount} expired driving test recordings (${result.bytesFreed} bytes freed).`);
@@ -291,6 +296,7 @@ export const initCronJobs = () => {
     const hasLock = await acquireLock(lockKey, 3600);
     if (!hasLock) return;
     try {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
       const { ReconciliationService } = require('../modules/finance/reconciliation.service');
       const report = await ReconciliationService.runAndLog();
       if (!report.ok) {

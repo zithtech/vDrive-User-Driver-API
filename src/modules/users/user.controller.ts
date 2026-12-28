@@ -9,7 +9,7 @@ import { cleanUndefined, formFullName, generateOTP } from '../../utilities/helpe
 import { UserRepository } from './user.repository';
 import { notifyAdmin } from '../../shared/eventBus';
 import { EmailService } from '../email/email.service';
-import { S3Service, s3Service } from '../s3/s3.service';
+import { s3Service } from '../s3/s3.service';
 import { createTopupOrder, verifyTopupPayment, isDuplicateCredit } from '../../shared/razorpayTopup';
 
 export const UserController = {
@@ -244,7 +244,7 @@ export const UserController = {
     try {
       await UserRepository.updateFcmToken(userId, fcmToken);
       res.status(200).json({ status: 'success', message: 'Token updated' });
-    } catch (error) {
+    } catch {
       res.status(500).json({ status: 'error', message: 'Database update failed' });
     }
   },

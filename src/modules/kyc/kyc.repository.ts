@@ -1,6 +1,6 @@
 import { query } from '../../shared/database';
 import { logger } from '../../shared/logger';
-import { VideoKycSession, VideoKycStatus } from './kyc.model';
+import { VideoKycSession } from './kyc.model';
 
 export class KycRepository {
   private static tableInitialized = false;

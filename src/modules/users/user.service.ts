@@ -1,10 +1,8 @@
 import { UserRepository } from './user.repository';
-import { ReferralRepository } from '../referrals/referral.repository';
 import { User } from '../users/user.model';
 import { UserStatus } from '../../enums/user.enums';
 import bcrypt from 'bcrypt';
 import admin from '../../config/firebase';
-import { ReferralController } from '../referrals/referral.controller';
 import { ReferralService } from '../referrals/referral.service';
 import { logger } from '../../shared/logger';
 import { EmailService } from '../email/email.service';
@@ -119,7 +117,6 @@ export const UserService = {
   },
 
   async enableUser(id: string) {
-    const notes = 'User enabled by admin';
     const user = await UserRepository.updateUserStatus(id, UserStatus.ACTIVE);
     if (!user) {
       throw { statusCode: 404, message: 'User not found' };

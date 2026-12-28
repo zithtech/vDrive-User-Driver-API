@@ -2,7 +2,6 @@ import { Router } from 'express';
 import { UserController } from './user.controller';
 import { UserValidation } from './user.validator';
 import { validateBody, validateParams, validateQuery } from '../../utilities/helper';
-import driverDocumentsRoutes from '../drivers/driver-documents.routes';
 import { adminOnly, requireSelf, requireSelfOrAdmin } from '../../shared/requireSelf';
 
 const router = Router();

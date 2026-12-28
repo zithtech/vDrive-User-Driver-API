@@ -121,7 +121,8 @@ export class DrivingTestController {
    */
   public static async startSession(req: Request, res: Response): Promise<any> {
     try {
-      let { driverId, routeId, deviceModel, simultaneousCameraSupported } = req.body;
+      const { driverId, deviceModel, simultaneousCameraSupported } = req.body;
+      let { routeId } = req.body;
 
       // Validate routeId is a valid UUID, otherwise fallback to the active route
       const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -234,7 +235,7 @@ export class DrivingTestController {
    */
   public static async logCheckpointArrival(req: Request, res: Response): Promise<any> {
     try {
-      const { sessionId, checkpointId, reachedAt, speedKmh } = req.body;
+      const { sessionId, checkpointId } = req.body;
       return res.status(200).json({
         success: true,
         sessionId,
@@ -654,7 +655,9 @@ export class DrivingTestController {
             reason: 'Driving Test Approved',
             timestamp: new Date().toISOString(),
           });
-        } catch {}
+        } catch {
+          // best-effort: activation event failure must not block approval
+        }
         NotificationService.sendNotificationToDriver(
           session.driver_id,
           'Congratulations! Account Activated',

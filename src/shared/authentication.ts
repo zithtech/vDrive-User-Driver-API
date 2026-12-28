@@ -1,6 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
 import jwt, { JwtPayload } from 'jsonwebtoken';
-import { UserRepository } from '../modules/users/user.repository';
 import { User } from '../modules/users/user.model';
 
 interface AuthRequest extends Request {

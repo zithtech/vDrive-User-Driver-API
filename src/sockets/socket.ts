@@ -1,4 +1,4 @@
-import { Server, Socket } from 'socket.io';
+import { Server } from 'socket.io';
 import { Server as HttpServer } from 'http';
 import { logger } from '../shared/logger';
 import { TripService } from '../modules/trip/trip.service';
@@ -63,7 +63,7 @@ export const initSocket = (server: HttpServer): Server => {
       // Verified only when the id came from the token itself, not from handshake fields.
       socket.authVerified = Boolean(decoded.id || decoded.userId || decoded.driverId);
       next();
-    } catch (err) {
+    } catch {
       // If verification failed but auth/query has driverId/userId, allow fallback
       const fallbackRole = String(socket.handshake.auth?.role || socket.handshake.query?.role || '').toUpperCase();
       const fallbackId = String(socket.handshake.auth?.userId || socket.handshake.query?.userId || '');
@@ -320,7 +320,7 @@ const handleTripActions = (socket: any): void => {
       callback?: (response: { success: boolean; trip?: any; message?: string }) => void
     ) => {
       try {
-        const { tripId, driverId } = data;
+        const { tripId } = data;
         const trip = await TripService.startTrip(tripId);
         callback?.({ success: true, trip });
       } catch (error: any) {

@@ -120,6 +120,7 @@ export const PaymentService = {
         // Find driverId associated with this order
         const order = await PaymentRepository.getOrder(razorpay_order_id);
         if (order && order.driver_id) {
+          // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
           const { DriverService } = require('../drivers/driver.service');
           await DriverService.updateDriver(order.driver_id, {
             onboarding_status: 'ACTIVE',
@@ -275,6 +276,7 @@ export const PaymentService = {
 
       // 3. Time-based trips: the captured amount must cover the server fare; the app's amount is ignored
       if (isPaid && trip_id) {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
         const { TripFareRepository } = require('../trip-pricing/tripFare.repository');
         const trip = await TripFareRepository.findTrip(trip_id).catch(() => null);
         if (trip?.pricing_model === 'time_based') {
@@ -295,6 +297,7 @@ export const PaymentService = {
         // Update trip in database if trip_id is provided
         if (trip_id) {
           try {
+            // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
             const { TripRepository } = require('../trip/trip.repository');
             await TripRepository.updateTrip(
               trip_id,

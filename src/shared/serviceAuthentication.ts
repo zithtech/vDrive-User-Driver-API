@@ -38,7 +38,7 @@ const isServiceAuthenticated = (req: Request, res: Response, next: NextFunction)
     (req as any).adminId = req.headers['x-admin-id'] as string;
 
     next();
-  } catch (err: any) {
+  } catch {
     return res.status(500).json({
       statusCode: 500,
       success: false,
@@ -57,6 +57,7 @@ const isAuthenticatedOrService = (req: Request, res: Response, next: NextFunctio
     return isServiceAuthenticated(req, res, next);
   } else {
     // Otherwise, try user authentication
+    // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
     const isAuthenticated = require('../shared/authentication').default;
     return isAuthenticated(req, res, next);
   }

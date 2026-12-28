@@ -41,34 +41,30 @@ export const UserRepository = {
   },
 
   async createUser(data: User): Promise<User | null> {
-    try {
-      const firstName = data.first_name?.trim() ?? '';
-      const lastName = data.last_name?.trim() ?? '';
-      const fullName =
-        data.full_name?.trim() || [firstName, lastName].filter(Boolean).join(' ');
+    const firstName = data.first_name?.trim() ?? '';
+    const lastName = data.last_name?.trim() ?? '';
+    const fullName =
+      data.full_name?.trim() || [firstName, lastName].filter(Boolean).join(' ');
 
-      const result = await query(
-        `INSERT INTO users (first_name, last_name, full_name, phone_number, alternate_contact, role, gender, date_of_birth, status, email, device_id, onboarding_status, otp, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NOW(), NOW()) RETURNING *;`,
-        [
-          firstName,
-          lastName,
-          fullName,
-          data.phone_number?.trim() ?? '',
-          data.alternate_contact?.trim() || null,
-          data.role || 'customer',
-          data.gender || null,
-          data.date_of_birth || null,
-          data.status || 'active',
-          data.email?.trim() ? data.email.trim().toLowerCase() : null,
-          data.device_id?.trim() || null,
-          data.onboarding_status || 'phone_verified',
-          data.otp || generateOTP(),
-        ]
-      );
-      return result.rows[0] || null;
-    } catch (error) {
-      throw error;
-    }
+    const result = await query(
+      `INSERT INTO users (first_name, last_name, full_name, phone_number, alternate_contact, role, gender, date_of_birth, status, email, device_id, onboarding_status, otp, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NOW(), NOW()) RETURNING *;`,
+      [
+        firstName,
+        lastName,
+        fullName,
+        data.phone_number?.trim() ?? '',
+        data.alternate_contact?.trim() || null,
+        data.role || 'customer',
+        data.gender || null,
+        data.date_of_birth || null,
+        data.status || 'active',
+        data.email?.trim() ? data.email.trim().toLowerCase() : null,
+        data.device_id?.trim() || null,
+        data.onboarding_status || 'phone_verified',
+        data.otp || generateOTP(),
+      ]
+    );
+    return result.rows[0] || null;
   },
 
   async updateUser(id: string, setQuery: string, values: any[]): Promise<User | null> {
@@ -261,6 +257,7 @@ export const UserRepository = {
 
       // Trigger auto-reload asynchronously to not block the main flow
       try {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
         const { WalletService } = require('../wallet/wallet.service');
         const balanceResult = await client.query('SELECT wallet_balance FROM users WHERE id = $1', [
           userId,

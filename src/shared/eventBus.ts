@@ -152,6 +152,7 @@ const dispatchToUser = async (io: Server, event: string, data: any): Promise<voi
             timestamp: new Date().toISOString(),
           });
           try {
+            // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
             const { NotificationService } = require('../modules/notifications/notification.service');
             await NotificationService.sendNotificationToDriver(
               driverId,
@@ -167,6 +168,7 @@ const dispatchToUser = async (io: Server, event: string, data: any): Promise<voi
             logger.error(`[bus] Failed activation push for ${driverId}: ${err?.message}`);
           }
           try {
+            // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
             const { EmailService } = require('../modules/email/email.service');
             await EmailService.sendDriverWelcomeEmailIfVerified(driverId);
           } catch (err: any) {
@@ -174,6 +176,7 @@ const dispatchToUser = async (io: Server, event: string, data: any): Promise<voi
           }
         } else if (decision === 'RETEST_REQUESTED') {
           try {
+            // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
             const { NotificationService } = require('../modules/notifications/notification.service');
             await NotificationService.sendNotificationToDriver(
               driverId,
@@ -205,6 +208,7 @@ const dispatchToUser = async (io: Server, event: string, data: any): Promise<voi
 
         // Trigger Push Notification / KYC sync
         try {
+          // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
           const { DriverDocumentsService } = require('../modules/drivers/driver-documents.service');
           await DriverDocumentsService.syncKYCStatus(driverId);
         } catch (err: any) {
@@ -223,8 +227,9 @@ const dispatchToUser = async (io: Server, event: string, data: any): Promise<voi
         });
         
         try {
+          // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
           const { NotificationService } = require('../modules/notifications/notification.service');
-          let planNames = [];
+          const planNames = [];
           if (eligibility?.premium) planNames.push('Premium');
           if (eligibility?.elite) planNames.push('Elite');
           
@@ -324,6 +329,7 @@ const dispatchToUser = async (io: Server, event: string, data: any): Promise<voi
 const handleSupportMessageFromAdmin = async (io: Server, data: any): Promise<void> => {
   const room = `support_ticket_${data?.ticketId}`;
   try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
     const { SupportService } = require('../modules/support/support.service');
 
     // Driver ticket first, then user ticket

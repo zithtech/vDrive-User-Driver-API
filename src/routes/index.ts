@@ -53,6 +53,7 @@ router.get('/media/proxy', async (req, res) => {
       // Strip any query parameters
       key = key.split('?')[0];
 
+      // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
       const { s3Service } = require('../modules/s3/s3.service');
       const signedUrl = await s3Service.getReadUrl(decodeURIComponent(key));
 

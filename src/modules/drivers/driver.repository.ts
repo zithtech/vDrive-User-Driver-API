@@ -6,12 +6,6 @@ import {
   Driver,
   CreateDriverInput,
   UpdateDriverInput,
-  Document,
-  KYC,
-  Credit,
-  Availability,
-  Performance,
-  Payments,
 } from './driver.model';
 import { DriverReferralRepository } from '../driver-referrals/driver-referral.repository';
 import { DriverOnboardingStatus } from '../../enums/user.enums';
@@ -539,7 +533,7 @@ export const DriverRepository = {
       if (typeof data === 'object') return data;
       try {
         return JSON.parse(data);
-      } catch (e) {
+      } catch {
         return data;
       }
     };
@@ -714,6 +708,7 @@ export const DriverRepository = {
   async findNearbyDrivers(lng: number, lat: number, radiusMeters: number, rideType?: string) {
     logger.info(`findNearbyDrivers: ${lng}, ${lat}, ${radiusMeters}, ${rideType}`);
     try {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
       const { getRedisClient } = require('../../shared/redis');
       const redis = getRedisClient();
 
@@ -836,6 +831,7 @@ export const DriverRepository = {
     return rows;
   },
 
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars -- kept for callers
   async updateLocation(id: string, lat: number, lng: number, address: string) {
     const sqlQuery = `
             UPDATE drivers 

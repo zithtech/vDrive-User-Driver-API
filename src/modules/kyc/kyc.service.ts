@@ -5,7 +5,7 @@ import { query } from '../../shared/database';
 import { notifyAdmin } from '../../shared/eventBus';
 import { getIO } from '../../sockets/socket';
 import { KycRepository } from './kyc.repository';
-import { VideoKycSession, VideoKycStatus } from './kyc.model';
+import { VideoKycStatus } from './kyc.model';
 import { NotificationService } from '../notifications/notification.service';
 
 export class KycService {
@@ -144,6 +144,7 @@ export class KycService {
   /**
    * 2. Get Agora RTC Token
    */
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars -- kept for callers
   public static async getToken(sessionId: string, driverId: string): Promise<any> {
     const session = await KycRepository.findBySessionId(sessionId);
     if (!session) {

@@ -234,6 +234,7 @@ export const TripRepository = {
 
     // Remove the full_count from the actual data returned
     const data = rows.map((row) => {
+      // eslint-disable-next-line @typescript-eslint/no-unused-vars
       const { full_count, ...rest } = row;
       return rest;
     });

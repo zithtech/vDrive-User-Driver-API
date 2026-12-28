@@ -2,7 +2,6 @@
 import { DriverRepository } from './driver.repository';
 import bcrypt from 'bcrypt';
 import { CreateDriverInput, UpdateDriverInput, Driver } from './driver.model';
-import { TripService } from '../trip/trip.service';
 import { Server } from 'socket.io';
 import { query } from '../../shared/database';
 import { Trip } from '../trip/trip.model';
@@ -15,7 +14,6 @@ import { notificationService } from '../../services/notificationService';
 import { DriverOnboardingStatus } from '../../enums/user.enums';
 import { notifyAdmin } from '../../shared/eventBus';
 import { getRedisClient } from '../../shared/redis';
-import { EmailService } from '../email/email.service';
 import { RideWalletService } from '../ride-wallet/ride-wallet.service';
 
 export const DriverService = {
@@ -44,7 +42,7 @@ export const DriverService = {
           }
         )
         .catch((err) => logger.error(`Webhook trigger failed: ${err.message}`));
-    } catch (e) {
+    } catch {
       // Ignore
     }
 
@@ -106,7 +104,7 @@ export const DriverService = {
               }
             )
             .catch((err) => logger.error(`Webhook trigger failed: ${err.message}`));
-        } catch (e) {
+        } catch {
           // Ignore
         }
       }
@@ -373,6 +371,7 @@ export const DriverService = {
     }
 
     // Main wallet side (separate from the ride wallet): unpaid penalties and the minimum balance.
+    // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
     const { EligibilityService } = require('../finance/eligibility.service');
     await EligibilityService.assertDriverCanTakeRides(driverId);
 

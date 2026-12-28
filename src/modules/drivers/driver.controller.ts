@@ -1,15 +1,13 @@
-import { DriverStatus, Address, CreateDriverInput } from './driver.model';
+import { CreateDriverInput } from './driver.model';
 // src/modules/drivers/driver.controller.ts
 import { Request, Response, NextFunction } from 'express';
 import { DriverService } from './driver.service';
 import { DriverRepository } from './driver.repository';
 import { successResponse, errorResponse } from '../../shared/errorHandler';
-import { Server } from 'socket.io';
 import { logger } from '../../shared/logger';
 import { TripRepository } from '../trip/trip.repository';
 import { formFullName } from '../../utilities/helper';
-import { OnboardingStatus, DriverOnboardingStatus, UserStatus } from '../../enums/user.enums';
-import { Driver } from './driver.model';
+import { DriverOnboardingStatus, UserStatus } from '../../enums/user.enums';
 import config from '../../config';
 import { createTopupOrder, verifyTopupPayment, isDuplicateCredit } from '../../shared/razorpayTopup';
 
@@ -87,7 +85,7 @@ export const DriverController = {
     }
   },
 
-  async resetProfile(req: any, res: Response, next: NextFunction) {
+  async resetProfile(req: any, res: Response) {
     try {
       const userId = req.user?.id;
       logger.info(`resetProfile request for user: ${userId}`);
@@ -272,7 +270,6 @@ export const DriverController = {
       const acceptedTrips = parseInt(stats.accepted_trips || '0');
       const rejectedTrips = parseInt(stats.rejected_trips || '0');
       const cancelledTrips = parseInt(stats.cancelled_trips || '0');
-      const completedTrips = parseInt(stats.completed_trips || '0');
       
       const totalOfferedTrips = acceptedTrips + rejectedTrips;
       const acceptanceRate = totalOfferedTrips > 0 ? (acceptedTrips / totalOfferedTrips) * 100 : 0;
@@ -616,7 +613,7 @@ export const DriverController = {
            paymentId = match[2];
         }
 
-        let cleanDesc = desc.replace(/\[.*?\]\[.*?\]/, '').trim();
+        const cleanDesc = desc.replace(/\[.*?\]\[.*?\]/, '').trim();
         if (cleanDesc.toLowerCase().includes('via')) {
           paymentMethod = cleanDesc.split(/via/i)[1].trim();
           if (paymentMethod.includes(':')) {
@@ -682,6 +679,7 @@ export const DriverController = {
         });
       }
 
+      // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
       const { PaymentService } = require('../payments/payment.service');
       const methodLabel = PaymentService.describePaymentMethod(result.payment);
       try {

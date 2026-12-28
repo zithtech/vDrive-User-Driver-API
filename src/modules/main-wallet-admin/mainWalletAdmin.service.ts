@@ -215,6 +215,7 @@ export const MainWalletAdminService = {
       );
     }
 
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
     const { fcm_token: _omit, ...publicResult } = result;
     return publicResult;
   },

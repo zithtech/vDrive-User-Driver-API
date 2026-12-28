@@ -7,13 +7,12 @@ import { cleanUndefined } from '../../utilities/helper';
 import { TripFareService } from '../trip-pricing/tripFare.service';
 import { TripRepository } from './trip.repository';
 import { notifyAdmin } from '../../shared/eventBus';
-import { DriverNotifications, UserNotifications } from '../notifications';
+import { UserNotifications } from '../notifications';
 import { UserRepository } from '../users/user.repository';
 import { DriverRepository } from '../drivers/driver.repository';
 
 import { v4 as uuidv4 } from 'uuid';
-import { RideType, ServiceType, BookingType, TripStatus, CancelBy, CancelReason } from '../../enums/trip.enums';
-import { emitTripUpdate } from '../../sockets/socket';
+import { RideType, ServiceType, BookingType, TripStatus } from '../../enums/trip.enums';
 
 export const TripController = {
   //user-driver
@@ -86,6 +85,7 @@ export const TripController = {
 
       // If live ride, broadcast to nearby drivers (Expanding search)
       if (trip.booking_type === BookingType.LIVE) {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
         const { DriverService } = require('../drivers/driver.service');
         const io = req.app.get('io');
         DriverService.findNearbyDrivers(
@@ -125,6 +125,7 @@ export const TripController = {
 
       // If scheduled ride, broadcast to all eligible drivers (Online & Offline)
       if (trip.booking_type === BookingType.SCHEDULED) {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
         const { TripSchedulerService } = require('./trip-scheduler.service');
         const io = req.app.get('io');
         await TripSchedulerService.broadcastNewScheduledRide(trip, io);
@@ -211,7 +212,6 @@ export const TripController = {
   async cancelTrip(req: Request, res: Response) {
     const { id } = req.params;
     const { trip_status, cancel_reason, cancel_by, notes } = req.body;
-    const io = req.app.get('io');
 
     try {
       const trip = await TripService.cancelTrip(
@@ -535,6 +535,7 @@ export const TripController = {
       const { driver_id, vehicle_id } = req.body;
       if (!driver_id) throw { statusCode: 400, message: 'driver_id is required for simulation' };
 
+      // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
       const { DriverRepository } = require('../drivers/driver.repository');
       const driver = await DriverRepository.findById(driver_id);
 
@@ -544,6 +545,7 @@ export const TripController = {
 
       // 0. Force Verify for testing if requested
       if (req.body.forceVerify) {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
         const { TripVerificationService } = require('../drivers/trip-verification.service');
         await TripVerificationService.testForceVerifyDriver(driver_id);
         logger.info(`Driver ${driver_id} force verified for scheduled simulation`);
@@ -579,6 +581,7 @@ export const TripController = {
       const trip = await TripService.createTrip(tripData);
 
       // 2. Dispatch FCM specifically to this driver
+      // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
       const { NotificationService } = require('../notifications/notification.service');
 
       await NotificationService.sendNotification(
@@ -622,6 +625,7 @@ export const TripController = {
       const { driver_id, vehicle_id } = req.body;
       if (!driver_id) throw { statusCode: 400, message: 'driver_id is required for simulation' };
 
+      // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
       const { DriverRepository } = require('../drivers/driver.repository');
       const driver = await DriverRepository.findById(driver_id);
 
@@ -631,6 +635,7 @@ export const TripController = {
 
       // 0. Force Verify for testing if requested
       if (req.body.forceVerify) {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
         const { TripVerificationService } = require('../drivers/trip-verification.service');
         await TripVerificationService.testForceVerifyDriver(driver_id);
         logger.info(`Driver ${driver_id} force verified for live simulation`);
@@ -663,6 +668,7 @@ export const TripController = {
       const trip = await TripService.createTrip(tripData);
 
       // 2. Dispatch FCM specifically to this driver
+      // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
       const { NotificationService } = require('../notifications/notification.service');
 
       await NotificationService.sendNotification(
@@ -728,6 +734,7 @@ export const TripController = {
   async getTripLocationHistory(req: Request, res: Response, next: NextFunction) {
     try {
       const { id } = req.params;
+      // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
       const { LocationHistoryRepository } = require('../drivers/locationHistory.repository');
 
       const [points, summary] = await Promise.all([

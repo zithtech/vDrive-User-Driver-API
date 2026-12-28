@@ -1,5 +1,5 @@
 import { query } from '../../shared/database';
-import { SosEvent, SosEventLog, SosLocation, TrustedContact } from './sos.model';
+import { SosEvent, SosEventLog, TrustedContact } from './sos.model';
 import { SosActorType, SosLogAction } from './sos.constants';
 
 export class SosRepository {

@@ -1,9 +1,6 @@
 import { query } from '../../shared/database';
 import { logger } from '../../shared/logger';
 import {
-  DrivingTestRoute,
-  DrivingTestSession,
-  DrivingTestRecording,
   DrivingTelemetryPoint,
   ScoreBreakdown,
   InfractionsCount,

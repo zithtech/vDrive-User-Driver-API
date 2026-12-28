@@ -417,7 +417,6 @@ export const TripService = {
       throw { statusCode: 400, message: 'You are already on an active trip' };
     }
 
-    const now = new Date();
 
     if (trip.booking_type === 'SCHEDULED') {
       // Conflict Check 2: Only one scheduled ride at a time
@@ -936,8 +935,10 @@ export const TripService = {
 
         // 5g. Re-broadcast to nearby drivers (excluding rejected ones)
         try {
+          // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
           const { getIO } = require('../../sockets/socket');
           const io = getIO();
+          // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
           const { DriverService } = require('../drivers/driver.service');
 
           const rejectedDriverIds: string[] = resetTrip.rejected_drivers || [];
@@ -1599,7 +1600,9 @@ export const TripService = {
         status: TripStatus.DAY_HALT,
         trip: updatedTrip,
       });
-    } catch (err) { }
+    } catch {
+      // best-effort socket emit
+    }
     if (updatedTrip) await publishAdminTripUpdate(tripId, updatedTrip.trip_status, updatedTrip.driver_id);
     return updatedTrip;
   },
@@ -1635,7 +1638,9 @@ export const TripService = {
         status: TripStatus.WAITING,
         trip: updatedTrip,
       });
-    } catch (err) { }
+    } catch {
+      // best-effort socket emit
+    }
     if (updatedTrip) await publishAdminTripUpdate(tripId, updatedTrip.trip_status, updatedTrip.driver_id);
     return updatedTrip;
   },
@@ -1740,6 +1745,7 @@ export const TripService = {
   },
 
   async assignToDriver(tripId: string, driverId: string) {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
     const { acquireLock, releaseLock } = require('../../shared/redis');
     // acquireLock() already prefixes keys with "lock:" — don't double it here.
     const lockKey = `assign:${tripId}`;
@@ -1811,7 +1817,9 @@ export const TripService = {
 
       // 📡 6. Notify Driver (Consolidated Socket + FCM)
       try {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
         const { emitToRoom } = require('../../sockets/socket');
+        // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
         const { TripSocketEvent } = require('../../sockets/socket.types');
 
         const roomName = `driver_${String(driverId)}`;
@@ -1825,6 +1833,7 @@ export const TripService = {
         });
 
         // 7. FCM for Push Notification/Background wake
+        // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
         const { NotificationService } = require('../notifications/notification.service');
         const passenger: any = updatedTrip?.user_details || {};
 
@@ -1865,6 +1874,7 @@ export const TripService = {
     const trip = await TripRepository.findById(tripId);
     if (!trip) throw { statusCode: 404, message: 'Trip not found' };
 
+    // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load (circular deps / mock order)
     const { DriverService } = require('../drivers/driver.service');
     // Using findNearbyDrivers directly to ensure full driver data including FCM tokens is retrieved
     const result = await DriverService.findNearbyDrivers(

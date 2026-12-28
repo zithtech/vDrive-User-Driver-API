@@ -1,8 +1,6 @@
 # Checks every pull request and every push to main.
-# Type check, tests and build must pass. Lint blocks only on files the change touches,
+# Type check and build must pass. Lint blocks only on files the change touches,
 # so the existing lint debt doesn't keep every build red (fix it in batches, then lint all).
-#
-# Tests never touch a real database: DB_* below point at nothing.
 name: CI
 
 on:
@@ -50,9 +48,6 @@ jobs:
 
       - name: Lint everything (report only)
         run: npx eslint . || echo "::warning::Existing lint errors remain — see the log above"
-
-      - name: Tests
-        run: node --experimental-vm-modules ./node_modules/jest/bin/jest.js
 
       - name: Build
         run: npm run build

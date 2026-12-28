@@ -200,7 +200,7 @@ export class SosController {
             trusted_contact: null
           });
         }
-      } catch (e) {
+      } catch {
         // Ignore if user is not a driver or update fails
       }
 
